@@ -107,10 +107,10 @@ fi
 args=(-tile "${colunas}x${linhas}" -geometry "$geometria"
       -background "$fundo" -gravity center -density "$dpi")
 if (( rotulos )); then
-    args+=(-label '%t' -pointsize 18)
+    args+=(-label '%t')
 fi
 if [[ -n $titulo ]]; then
-    args+=(-title "$titulo" -pointsize 24)
+    args+=(-title "$titulo")
 fi
 
 "${MONTAGE[@]}" "${args[@]}" "${figuras[@]}" "$saida"
