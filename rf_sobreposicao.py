@@ -16,6 +16,12 @@ para o laranja do previsto, a previsão acertou a posição da área de risco
 alto; onde não coincide, dá para ver se a previsão errou para mais ou para
 menos.
 
+Com --focos, sobrepõe também os FOCOS DE QUEIMADA realmente detectados
+(NetCDF gerado pelo focos_acumulados.py): cada célula com foco vira um
+ponto, de tamanho proporcional ao número de focos, e o script informa que
+fração dos focos caiu em cada classe do RF previsto. --focos pode ser
+usado sozinho (sem --observado) ou junto com as linhas do RF observado.
+
 Com --diferenca, acrescenta um segundo painel com OBSERVADO − PREVISTO
 (vermelho = observado maior que o previsto, ou seja, previsão subestimou).
 
@@ -30,6 +36,12 @@ Exemplos:
         --previsto  <besm>/RF.PREV.MEDIA.SON2026.nc \\
         --observado <obs>/RF.OBS.MEDIA.20260901-20261130.nc \\
         --diferenca --saida son2026_prev_x_obs.png
+
+    # Focos detectados (AQUA_M-T) em SON sobre o RF previsto
+    python3 focos_acumulados.py --de 20260901 --ate 20261130 \\
+        --grade <besm>/RF.PREV.MEDIA.SON2026.nc --saida focos_SON2026.nc
+    python3 rf_sobreposicao.py --previsto <besm>/RF.PREV.MEDIA.SON2026.nc \\
+        --focos focos_SON2026.nc --saida son2026_prev_x_focos.png
 
     # Outros limiares de contorno
     python3 rf_sobreposicao.py --previsto P.nc --observado O.nc \\
@@ -77,6 +89,85 @@ def media_em_blocos(dados, lat, lon, graus):
             lon[:nx].reshape(-1, k).mean(axis=1))
 
 
+def desenha_focos(ax, args, prev, lat, lon):
+    """Pontos nas células com foco (tamanho ~ log do nº de focos) e a
+    fração dos focos em cada classe do RF previsto. Devolve a linha de
+    título."""
+    focos, lat_f, lon_f, at_f = le(args.focos, args.var_focos)
+    focos = np.where(np.isfinite(focos), focos, 0.0)
+    jj, ii = np.nonzero(focos >= args.min_focos)
+    n = focos[jj, ii]
+    unidade = "focos" if at_f.get("_variavel") == "focos" else "dias c/ foco"
+    periodo = at_f.get("periodo") or os.path.basename(args.focos)
+    import re
+    periodo = re.sub(r"(\d{4})-(\d{2})-(\d{2})", r"\3/\2/\1", periodo)
+    sat = at_f.get("satelite", "")
+    texto = f"Focos detectados (pontos): {periodo}" + \
+        (f" — {sat}" if sat else "")
+    if n.size == 0:
+        print("AVISO: nenhuma célula com foco no arquivo/limiar dado.",
+              file=sys.stderr)
+        return texto + " — nenhum foco"
+    nmax = float(n.max())
+
+    def diametro(v):
+        return args.tamanho_focos * (0.35 + 0.65 * np.log1p(v)
+                                     / np.log1p(nmax))
+    tamanhos = diametro(n) ** 2
+    ordem = np.argsort(n)          # maiores por cima
+    ax.scatter(lon_f[ii][ordem], lat_f[jj][ordem], s=tamanhos[ordem],
+               c=args.cor_focos, alpha=0.75, linewidths=0.25,
+               edgecolors="white", zorder=4)
+    # legenda de tamanhos
+    from matplotlib.lines import Line2D
+    exemplos = sorted({max(1.0, float(args.min_focos)),
+                       float(np.round(np.sqrt(nmax))), nmax})
+    exemplos = [e for e in exemplos if args.min_focos <= e <= nmax] or [nmax]
+    alcas = [Line2D([0], [0], marker="o", linestyle="",
+                    markersize=diametro(e), markerfacecolor=args.cor_focos,
+                    markeredgecolor="white", markeredgewidth=0.25,
+                    alpha=0.75) for e in exemplos]
+    ax.add_artist(ax.legend(alcas, [f"{int(e)}" for e in exemplos],
+                            title=unidade.capitalize() + " por célula",
+                            loc="lower right", fontsize=7,
+                            title_fontsize=7, framealpha=0.85))
+
+    # Em que classe do previsto caíram os focos (célula mais próxima)
+    def mais_proximo(centros, x):
+        k = np.clip(np.searchsorted(centros, x), 1, centros.size - 1)
+        return np.where(np.abs(x - centros[k - 1]) <= np.abs(x - centros[k]),
+                        k - 1, k)
+    la, lo = lat_f[jj], lon_f[ii]
+    meio_y = float(np.median(np.abs(np.diff(lat)))) / 2 if lat.size > 1 else 0
+    meio_x = float(np.median(np.abs(np.diff(lon)))) / 2 if lon.size > 1 else 0
+    dentro = ((la >= lat.min() - meio_y) & (la <= lat.max() + meio_y)
+              & (lo >= lon.min() - meio_x) & (lo <= lon.max() + meio_x))
+    rf_nos_focos = np.full(n.shape, np.nan, dtype=np.float32)
+    rf_nos_focos[dentro] = prev[mais_proximo(lat, la[dentro]),
+                                mais_proximo(lon, lo[dentro])]
+    valido = np.isfinite(rf_nos_focos)
+    total = float(n[valido].sum())
+    if total == 0:
+        print("AVISO: nenhum foco cai em ponto válido do previsto.",
+              file=sys.stderr)
+        return texto
+    limites = [0.0] + list(rf_figura.QUANTIDADES)
+    area = np.isfinite(prev)
+    print(f"{unidade.capitalize()} considerados: {int(total)} "
+          f"({int(n[~valido].sum())} fora da área válida do previsto)")
+    print(f"{'Classe prevista':<16}{'% dos ' + unidade:>18}{'% da área':>12}")
+    for k, (nome, a, b) in enumerate(zip(rf_figura.NOMES, limites[:-1],
+                                         limites[1:])):
+        ultimo = k == len(rf_figura.NOMES) - 1
+        sel = valido & (rf_nos_focos >= a) & (
+            (rf_nos_focos <= b) if ultimo else (rf_nos_focos < b))
+        na_area = (prev >= a) & ((prev <= b) if ultimo else (prev < b))
+        print(f"{nome:<16}{100 * n[sel].sum() / total:>17.1f}%"
+              f"{100 * np.mean(na_area[area]):>11.1f}%")
+    pct_alto = 100 * n[valido & (rf_nos_focos >= 0.70)].sum() / total
+    return texto + f" — {pct_alto:.0f}% em RF previsto ≥ 0,70"
+
+
 def titulo_de(caminho, atributos, ci_texto):
     rot = rf_figura.rotulo_do_arquivo(caminho, atributos)
     return rot + (f" — {ci_texto}" if ci_texto else "")
@@ -84,12 +175,26 @@ def titulo_de(caminho, atributos, ci_texto):
 
 def main():
     p = argparse.ArgumentParser(
-        description="Sobrepõe o RF observado (contornos) ao previsto "
-                    "(cores).")
+        description="Sobrepõe o RF observado (contornos) e/ou os focos "
+                    "detectados (pontos) ao RF previsto (cores).")
     p.add_argument("--previsto", required=True,
                    help="NetCDF do RF previsto (campo em cores).")
-    p.add_argument("--observado", required=True,
+    p.add_argument("--observado", default=None,
                    help="NetCDF do RF observado (linhas de contorno).")
+    p.add_argument("--focos", default=None,
+                   help="NetCDF de focos detectados (saída do "
+                        "focos_acumulados.py), desenhados como pontos.")
+    p.add_argument("--var-focos", default="focos", choices=("focos", "dias"),
+                   help="Variável dos focos: nº de focos (padrão) ou nº de "
+                        "dias com foco por célula.")
+    p.add_argument("--min-focos", type=float, default=1,
+                   help="Só desenha células com pelo menos N (padrão: 1).")
+    p.add_argument("--cor-focos", default="black",
+                   help="Cor dos pontos de foco (padrão: black).")
+    p.add_argument("--tamanho-focos", type=float, default=5.0,
+                   help="Diâmetro máximo dos pontos, em pontos tipográficos "
+                        "(padrão: 5; a célula com mais focos usa esse "
+                        "tamanho).")
     p.add_argument("--contornos", default="0.4,0.7,0.95",
                    help="Limiares das linhas do observado (padrão: "
                         "0.4,0.7,0.95 — limites das classes).")
@@ -128,6 +233,10 @@ def main():
                    help="PNG de saída.")
     p.add_argument("--dpi", type=int, default=140)
     args = p.parse_args()
+    if not args.observado and not args.focos:
+        sys.exit("Erro: informe --observado, --focos ou os dois.")
+    if args.diferenca and not args.observado:
+        sys.exit("Erro: --diferenca precisa de --observado.")
 
     try:
         niveis = sorted(float(x) for x in args.contornos.split(",") if x)
@@ -135,19 +244,21 @@ def main():
         sys.exit(f"Erro: --contornos inválido: '{args.contornos}'.")
 
     prev, lat, lon, at_prev = le(args.previsto)
-    obs, lat_o, lon_o, at_obs = le(args.observado)
-    obs = para_grade(obs, lat_o, lon_o, lat, lon)
     if not args.sem_mascara:
         prev = rf_figura.mascara_oceano(prev, lat, lon)
-        obs = rf_figura.mascara_oceano(obs, lat, lon)
-    # só compara onde os dois existem
-    comum = np.isfinite(prev) & np.isfinite(obs)
-    obs_c = np.where(comum, obs, np.nan)
+    if args.observado:
+        obs, lat_o, lon_o, at_obs = le(args.observado)
+        obs = para_grade(obs, lat_o, lon_o, lat, lon)
+        if not args.sem_mascara:
+            obs = rf_figura.mascara_oceano(obs, lat, lon)
+        # só compara onde os dois existem
+        comum = np.isfinite(prev) & np.isfinite(obs)
+        obs_c = np.where(comum, obs, np.nan)
+        tit_obs = rf_figura.rotulo_do_arquivo(args.observado, at_obs)
 
     ci = rf_figura.condicao_inicial(args.previsto, at_prev)
     ci_texto = rf_figura.texto_ci(ci) if ci else ""
     tit_prev = titulo_de(args.previsto, at_prev, ci_texto)
-    tit_obs = rf_figura.rotulo_do_arquivo(args.observado, at_obs)
 
     n_paineis = 2 if args.diferenca else 1
     fig, eixos = plt.subplots(1, n_paineis, figsize=(7.4 * n_paineis, 7.6),
@@ -157,61 +268,69 @@ def main():
     extensao = [lon.min(), lon.max(), lat.min(), lat.max()]
     im = ax.imshow(prev, origin="lower", extent=extensao, cmap=cmap,
                    norm=norm, interpolation="nearest", aspect="auto")
-    obs_l, lat_l, lon_l = media_em_blocos(obs_c, lat, lon, args.suavizar)
-    if args.cores_linhas:
-        cores = [c.strip() for c in args.cores_linhas.split(",") if c.strip()]
-        if len(cores) < len(niveis):
-            sys.exit(f"Erro: --cores-linhas tem {len(cores)} cor(es) para "
+    if args.observado:
+        obs_l, lat_l, lon_l = media_em_blocos(obs_c, lat, lon, args.suavizar)
+        if args.cores_linhas:
+            cores = [c.strip() for c in args.cores_linhas.split(",") if c.strip()]
+            if len(cores) < len(niveis):
+                sys.exit(f"Erro: --cores-linhas tem {len(cores)} cor(es) para "
+                         f"{len(niveis)} limiar(es).")
+        else:
+            # Escala própria das linhas, fora das cores do previsto (verde-
+            # amarelo-vermelho): azul claro -> azul -> roxo escuro.
+            from matplotlib import colormaps
+            escala_l = colormaps[args.escala_linhas]
+            pos = np.linspace(0.35, 1.0, len(niveis)) if len(niveis) > 1 \
+                else [0.8]
+            cores = [escala_l(x) for x in pos]
+        nomes_estilo = {"continua": "solid", "contínua": "solid",
+                        "solid": "solid", "tracejada": "dashed",
+                        "dashed": "dashed", "pontilhada": "dotted",
+                        "dotted": "dotted", "traco-ponto": "dashdot",
+                        "traço-ponto": "dashdot", "dashdot": "dashdot"}
+        pedidos = [e.strip().lower() for e in args.estilo_linhas.split(",")
+                   if e.strip()]
+        invalidos = [e for e in pedidos if e not in nomes_estilo]
+        if invalidos or not pedidos:
+            sys.exit(f"Erro: --estilo-linhas inválido: {invalidos or ['(vazio)']}"
+                     f". Use continua, tracejada, pontilhada ou traco-ponto.")
+        if len(pedidos) == 1:
+            pedidos = pedidos * len(niveis)
+        elif len(pedidos) < len(niveis):
+            sys.exit(f"Erro: --estilo-linhas tem {len(pedidos)} estilo(s) para "
                      f"{len(niveis)} limiar(es).")
-    else:
-        # Escala própria das linhas, fora das cores do previsto (verde-
-        # amarelo-vermelho): azul claro -> azul -> roxo escuro.
-        from matplotlib import colormaps
-        escala_l = colormaps[args.escala_linhas]
-        pos = np.linspace(0.35, 1.0, len(niveis)) if len(niveis) > 1 \
-            else [0.8]
-        cores = [escala_l(x) for x in pos]
-    nomes_estilo = {"continua": "solid", "contínua": "solid",
-                    "solid": "solid", "tracejada": "dashed",
-                    "dashed": "dashed", "pontilhada": "dotted",
-                    "dotted": "dotted", "traco-ponto": "dashdot",
-                    "traço-ponto": "dashdot", "dashdot": "dashdot"}
-    pedidos = [e.strip().lower() for e in args.estilo_linhas.split(",")
-               if e.strip()]
-    invalidos = [e for e in pedidos if e not in nomes_estilo]
-    if invalidos or not pedidos:
-        sys.exit(f"Erro: --estilo-linhas inválido: {invalidos or ['(vazio)']}"
-                 f". Use continua, tracejada, pontilhada ou traco-ponto.")
-    if len(pedidos) == 1:
-        pedidos = pedidos * len(niveis)
-    elif len(pedidos) < len(niveis):
-        sys.exit(f"Erro: --estilo-linhas tem {len(pedidos)} estilo(s) para "
-                 f"{len(niveis)} limiar(es).")
-    estilos = [nomes_estilo[e] for e in pedidos[:len(niveis)]]
+        estilos = [nomes_estilo[e] for e in pedidos[:len(niveis)]]
 
-    from matplotlib import patheffects
-    halo = [] if args.sem_halo else [
-        patheffects.Stroke(linewidth=args.largura_linhas * 2 + 0.8,
-                           foreground="white"), patheffects.Normal()]
-    cs = ax.contour(lon_l, lat_l, obs_l, levels=niveis,
-                    colors=cores[:len(niveis)],
-                    linewidths=args.largura_linhas, linestyles=estilos)
-    if halo:
-        cs.set_path_effects(halo)
-    rotulos = ax.clabel(cs, fmt=lambda v: f"{v:.2f}".replace(".", ","),
-                        fontsize=7)
-    for r in rotulos:
-        r.set_path_effects([patheffects.withStroke(linewidth=2,
-                                                   foreground="white")])
-    from matplotlib.lines import Line2D
-    ax.legend([Line2D([0], [0], color=c, lw=args.largura_linhas + 0.5,
-                      linestyle=e, path_effects=halo)
-               for c, e in zip(cores[:len(niveis)], estilos)],
-              [f"Obs. {v:.2f}".replace(".", ",") for v in niveis],
-              title="RF observado", loc="lower left", fontsize=7,
-              title_fontsize=7, framealpha=0.85)
-    ax.set_title(f"Previsto (cores): {tit_prev}\n"
-                 f"Observado (linhas): {tit_obs}", fontsize=9)
+        from matplotlib import patheffects
+        halo = [] if args.sem_halo else [
+            patheffects.Stroke(linewidth=args.largura_linhas * 2 + 0.8,
+                               foreground="white"), patheffects.Normal()]
+        cs = ax.contour(lon_l, lat_l, obs_l, levels=niveis,
+                        colors=cores[:len(niveis)],
+                        linewidths=args.largura_linhas, linestyles=estilos)
+        if halo:
+            cs.set_path_effects(halo)
+        rotulos = ax.clabel(cs, fmt=lambda v: f"{v:.2f}".replace(".", ","),
+                            fontsize=7)
+        for r in rotulos:
+            r.set_path_effects([patheffects.withStroke(linewidth=2,
+                                                       foreground="white")])
+        from matplotlib.lines import Line2D
+        leg_obs = ax.legend([Line2D([0], [0], color=c, lw=args.largura_linhas + 0.5,
+                          linestyle=e, path_effects=halo)
+                   for c, e in zip(cores[:len(niveis)], estilos)],
+                  [f"Obs. {v:.2f}".replace(".", ",") for v in niveis],
+                  title="RF observado", loc="lower left", fontsize=7,
+                  title_fontsize=7, framealpha=0.85)
+        ax.add_artist(leg_obs)
+    if args.focos:
+        texto_focos = desenha_focos(ax, args, prev, lat, lon)
+    linhas_tit = [f"Previsto (cores): {tit_prev}"]
+    if args.observado:
+        linhas_tit.append(f"Observado (linhas): {tit_obs}")
+    if args.focos:
+        linhas_tit.append(texto_focos)
+    ax.set_title("\n".join(linhas_tit), fontsize=9)
     ax.set_xlabel("Longitude", fontsize=9)
     ax.set_ylabel("Latitude", fontsize=9)
     ax.tick_params(labelsize=7)
@@ -220,12 +339,16 @@ def main():
                       pad=0.08, aspect=40, ticks=rf_figura.QUANTIDADES)
     cb.ax.set_xticklabels([f"{q:.2f}".replace(".", ",")
                            for q in rf_figura.QUANTIDADES], fontsize=7)
-    cb.set_label("Risco de Fogo previsto  •  linhas: RF observado = "
-                 + ", ".join(f"{v:.2f}".replace(".", ",") for v in niveis),
-                 fontsize=8)
+    rotulo_cb = "Risco de Fogo previsto"
+    if args.observado:
+        rotulo_cb += ("  •  linhas: RF observado = " + ", ".join(
+            f"{v:.2f}".replace(".", ",") for v in niveis))
+    if args.focos:
+        rotulo_cb += "  •  pontos: focos detectados"
+    cb.set_label(rotulo_cb, fontsize=8)
 
-    dif = obs_c - np.where(comum, prev, np.nan)
     if args.diferenca:
+        dif = obs_c - np.where(comum, prev, np.nan)
         ax2 = eixos[0][1]
         lim = 0.5
         im2 = ax2.imshow(dif, origin="lower", extent=extensao, cmap="RdBu_r",
@@ -247,7 +370,9 @@ def main():
         fig.suptitle(args.titulo, fontsize=12)
 
     # Estatísticas simples nos pontos comuns
-    if comum.any():
+    if not args.observado:
+        pass
+    elif comum.any():
         p_ = prev[comum]
         o_ = obs[comum]
         corr = float(np.corrcoef(p_, o_)[0, 1]) if p_.size > 1 else np.nan
