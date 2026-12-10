@@ -223,28 +223,6 @@ def grava(caminho, focos, dias, lat, lon, de, ate, satelite, n_total):
     ds.to_netcdf(caminho, format="NETCDF4_CLASSIC", encoding=enc)
 
 
-def figura(caminho_png, focos, lat, lon, titulo):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import LogNorm
-    campo = np.where(focos > 0, focos, np.nan)
-    fig, ax = plt.subplots(figsize=(7.2, 7.0))
-    im = ax.imshow(campo, origin="lower", cmap="YlOrRd",
-                   norm=LogNorm(vmin=1, vmax=max(2.0, np.nanmax(campo))),
-                   extent=[lon.min(), lon.max(), lat.min(), lat.max()],
-                   interpolation="nearest", aspect="auto")
-    ax.set_title(titulo, fontsize=10)
-    ax.set_xlabel("Longitude", fontsize=9)
-    ax.set_ylabel("Latitude", fontsize=9)
-    ax.grid(True, color="0.85", linewidth=0.4, linestyle=":")
-    cb = fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.05,
-                      pad=0.08, aspect=40)
-    cb.set_label("Focos acumulados por célula (escala log)", fontsize=9)
-    fig.savefig(caminho_png, dpi=140, bbox_inches="tight")
-    plt.close(fig)
-
-
 # ---------------------------------------------------------------------------
 # Programa principal
 # ---------------------------------------------------------------------------
@@ -276,7 +254,8 @@ def main():
                    help="NetCDF de saída (padrão: "
                         "FOCOS.<satelite>.<de>-<ate>.nc na pasta atual).")
     p.add_argument("--figura", action="store_true",
-                   help="Gera também um PNG ao lado do NetCDF.")
+                   help="Gera também um PNG ao lado do NetCDF (o mesmo do "
+                        "focos_figura.py; use-o para outras opções).")
     args = p.parse_args()
 
     de = dt.datetime.strptime(args.de, "%Y%m%d")
@@ -333,11 +312,10 @@ def main():
     print(f"Total: {lats.size} focos; {int((focos > 0).sum())} células com "
           f"foco -> {saida}")
     if args.figura:
-        png = os.path.splitext(saida)[0] + ".png"
-        figura(png, focos, lat, lon,
-               f"Focos {rotulo_sat} — {de:%d/%m/%Y} a {ate:%d/%m/%Y} "
-               f"({lats.size} focos)")
-        print(f"Figura: {png}")
+        # mesma figura do focos_figura.py (caixas de 1°, paleta do RF);
+        # para outras opções, rode o focos_figura.py sobre o NetCDF.
+        import focos_figura
+        focos_figura.main([saida])
 
 
 if __name__ == "__main__":
