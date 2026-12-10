@@ -45,6 +45,12 @@ Exemplos:
     # Só listar o que seria baixado
     python3 prepara_imerg.py --simular
 
+    # SEM DOWNLOAD: monta o diário a partir dos arquivos de MEIA HORA do
+    # IMERG Early já presentes no cluster (3B-HHR-E...RT-H5, em
+    # /oper/dados/ioper/tempo/GPM/Brutos/early/AAAAMM/)
+    python3 prepara_imerg.py --config config.yaml --local
+    python3 prepara_imerg.py --local /outro/dir --inicio 20261201 --fim 20261209
+
 Cada arquivo diário global tem ~25 MB; o NetCDF recortado gravado fica com
 ~2–3 MB. Requisitos: numpy, xarray, netCDF4.
 """
@@ -274,6 +280,127 @@ def grava_padrao(caminho, prec, lat, lon, dia, origem, sobrescrever):
 
 
 # ---------------------------------------------------------------------------
+# Fonte LOCAL: arquivos de meia hora do IMERG Early (RT-H5) no cluster
+# ---------------------------------------------------------------------------
+
+DIR_LOCAL_PADRAO = "/oper/dados/ioper/tempo/GPM/Brutos/early"
+SUBPASTA_LOCAL_PADRAO = "{ano}{mes}"
+# Ex.: 3B-HHR-E.MS.MRG.3IMERG.20261202-S053000-E055959.0330.V07C.RT-H5
+PADRAO_LOCAL = "3B-HHR-E.MS.MRG.3IMERG.{data}-S*.RT-H5"
+MEIAS_HORAS_DIA = 48
+MINIMO_MEIAS_HORAS_PADRAO = 44
+
+
+def arquivos_meia_hora(dir_local, dia, subpasta=SUBPASTA_LOCAL_PADRAO):
+    """Arquivos de meia hora do dia-calendário UTC ``dia``: devolve a lista
+    ordenada pelo horário de início, um arquivo por meia hora. Se houver
+    mais de uma versão da mesma meia hora (V07B e V07C, por exemplo),
+    fica a de nome maior, isto é, a versão mais nova."""
+    import glob
+    import re
+    ymd = dia.strftime("%Y%m%d")
+    pasta = os.path.join(dir_local, subpasta.format(
+        ano=ymd[:4], mes=ymd[4:6], dia=ymd[6:8]))
+    por_inicio = {}
+    for caminho in sorted(glob.glob(os.path.join(
+            pasta, PADRAO_LOCAL.format(data=ymd)))):
+        m = re.search(r"-S(\d{6})-E", os.path.basename(caminho))
+        if m:
+            por_inicio[m.group(1)] = caminho       # sorted: a última vence
+    return [por_inicio[k] for k in sorted(por_inicio)]
+
+
+def _le_meia_hora(caminho, dominio):
+    """Lê um arquivo RT-H5 (grupo Grid) recortado no domínio: devolve
+    (taxa mm/h [lat, lon] com NaN nos inválidos, lat, lon), lat sul->norte."""
+    import netCDF4
+    lat_s, lat_n, lon_w, lon_e = dominio
+    with netCDF4.Dataset(caminho) as nc:
+        g = nc.groups["Grid"] if "Grid" in nc.groups else nc
+        nome = "precipitation" if "precipitation" in g.variables \
+            else "precipitationCal"
+        var = g.variables[nome]
+        lat = np.asarray(g.variables["lat"][:], dtype=np.float64)
+        lon = np.asarray(g.variables["lon"][:], dtype=np.float64)
+        ila = np.nonzero((lat >= lat_s) & (lat <= lat_n))[0]
+        ilo = np.nonzero((lon >= lon_w) & (lon <= lon_e))[0]
+        if ila.size == 0 or ilo.size == 0:
+            raise ValueError(f"Domínio fora da grade de {caminho}.")
+        fla = slice(int(ila[0]), int(ila[-1]) + 1)
+        flo = slice(int(ilo[0]), int(ilo[-1]) + 1)
+        # IMERG: (time, lon, lat). A ordem é decidida pelo TAMANHO dos
+        # eixos (o HDF5 do IMERG pode vir com dimensões "phony_dim_N",
+        # sem nome). Recorta ANTES de ler (arquivo global).
+        if tuple(var.shape[-2:]) == (lon.size, lat.size):
+            taxa = np.ma.filled(var[0, flo, fla].astype(np.float32),
+                                np.nan).T
+        else:
+            taxa = np.ma.filled(var[0, fla, flo].astype(np.float32), np.nan)
+    taxa = np.where(np.isfinite(taxa) & (taxa >= 0), taxa, np.nan)
+    la, lo = lat[fla], lon[flo]
+    if la[0] > la[-1]:
+        la, taxa = la[::-1], taxa[::-1, :]
+    return taxa, la, lo
+
+
+def soma_meias_horas(arquivos, dominio, minimo=MINIMO_MEIAS_HORAS_PADRAO):
+    """Precipitação diária (mm) a partir das taxas de meia hora (mm/h).
+
+    Cada arquivo vale 0,5 h. Com todas as 48 meias horas, o total é a soma
+    das taxas x 0,5. Com meias horas faltando (no dia ou num pixel), o
+    total é a MÉDIA das taxas válidas x 24 h, desde que haja pelo menos
+    ``minimo`` arquivos no dia; um pixel com menos da metade das meias
+    horas válidas fica ausente (NaN). Devolve (prec, lat, lon, n_arquivos).
+    """
+    if len(arquivos) < minimo:
+        raise RuntimeError(
+            f"só {len(arquivos)} de {MEIAS_HORAS_DIA} meias horas "
+            f"(mínimo {minimo}; ajuste com --minimo-meias-horas)")
+    soma = cont = lat = lon = None
+    for caminho in arquivos:
+        taxa, la, lo = _le_meia_hora(caminho, dominio)
+        if soma is None:
+            lat, lon = la, lo
+            soma = np.zeros(taxa.shape, dtype=np.float64)
+            cont = np.zeros(taxa.shape, dtype=np.int32)
+        valido = np.isfinite(taxa)
+        soma[valido] += taxa[valido]
+        cont += valido
+    with np.errstate(invalid="ignore", divide="ignore"):
+        prec = np.where(cont >= MEIAS_HORAS_DIA // 2,
+                        soma / np.maximum(cont, 1) * 24.0, np.nan)
+    return prec.astype(np.float32), lat, lon, len(arquivos)
+
+
+def processa_local(dias, dir_local, subpasta, minimo, dominio, base,
+                   caminhos, sobrescrever):
+    """Gera os arquivos diários do pipeline a partir dos arquivos de meia
+    hora do cluster. Devolve a lista de (dia, erro)."""
+    erros = []
+    for d in dias:
+        arquivos = arquivos_meia_hora(dir_local, d, subpasta)
+        try:
+            prec, la, lo, n = soma_meias_horas(arquivos, dominio, minimo)
+            destino = rf_config_caminho(base, caminhos, d)
+            grava_padrao(destino, prec, la, lo, d,
+                         f"IMERG Early meia hora (RT-H5), {n}/"
+                         f"{MEIAS_HORAS_DIA} arquivos de {dir_local}",
+                         sobrescrever)
+            aviso = "" if n == MEIAS_HORAS_DIA else \
+                f"  (AVISO: {n}/{MEIAS_HORAS_DIA} meias horas)"
+            print(f"  OK   {d:%Y-%m-%d}  {n} arquivos{aviso}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            erros.append((d, str(exc)))
+            print(f"  ERRO {d:%Y-%m-%d}: {exc}", file=sys.stderr, flush=True)
+    return erros
+
+
+def rf_config_caminho(base, caminhos, dia):
+    import rf_config
+    return rf_config.caminho_imerg(base, caminhos, dia)
+
+
+# ---------------------------------------------------------------------------
 # Programa principal
 # ---------------------------------------------------------------------------
 
@@ -304,6 +431,22 @@ def main():
                              "'caminhos' — imerg_dir/subpastas/padrão).")
     parser.add_argument("--jobs", type=int, default=4,
                         help="Downloads simultâneos (padrão: 4).")
+    parser.add_argument("--local", nargs="?", const=DIR_LOCAL_PADRAO,
+                        default=None, metavar="DIR",
+                        help="NÃO baixa: monta o diário somando os arquivos "
+                             "de meia hora do IMERG Early (3B-HHR-E...RT-H5) "
+                             "já no disco. Sem DIR, usa "
+                             f"{DIR_LOCAL_PADRAO}.")
+    parser.add_argument("--subpasta-local", default=SUBPASTA_LOCAL_PADRAO,
+                        help="Subpasta por data dentro de --local "
+                             "(marcadores {ano}, {mes}, {dia}; padrão: "
+                             "{ano}{mes}).")
+    parser.add_argument("--minimo-meias-horas", type=int,
+                        default=MINIMO_MEIAS_HORAS_PADRAO,
+                        help="Com --local: nº mínimo de arquivos de meia "
+                             "hora para aceitar o dia (padrão: "
+                             f"{MINIMO_MEIAS_HORAS_PADRAO} de 48; faltando "
+                             "algum, o total é a média das taxas x 24 h).")
     parser.add_argument("--sobrescrever", action="store_true")
     parser.add_argument("--simular", action="store_true")
     args = parser.parse_args()
@@ -335,9 +478,14 @@ def main():
     faltam = [d for d in dias if args.sobrescrever or
               not os.path.exists(rf_config.caminho_imerg(base, caminhos, d))]
 
-    print(f"Produto:  IMERG {args.produto} diário V07 (GES DISC)")
+    if args.local:
+        print(f"Produto:  IMERG Early de MEIA HORA (RT-H5) local: "
+              f"{args.local}/{args.subpasta_local}")
+    else:
+        print(f"Produto:  IMERG {args.produto} diário V07 (GES DISC)")
     print(f"Período:  {d0:%Y-%m-%d} a {d1:%Y-%m-%d} ({len(dias)} dias; "
-          f"{len(faltam)} a baixar, {len(dias)-len(faltam)} já existem)")
+          f"{len(faltam)} a {'gerar' if args.local else 'baixar'}, "
+          f"{len(dias)-len(faltam)} já existem)")
     print(f"Destino:  {rf_config.caminho_imerg(base, caminhos, d0)}")
     print(f"Domínio:  lat [{dominio[0]}, {dominio[1]}], "
           f"lon [{dominio[2]}, {dominio[3]}]")
@@ -358,6 +506,28 @@ def main():
             sys.exit(f"Erro: não consigo criar o diretório de destino "
                      f"({exc}).\nConfira o caminho acima — provavelmente "
                      f"falta --config config.yaml (ou --base).")
+
+    if args.local:
+        if args.simular:
+            for d in faltam:
+                n = len(arquivos_meia_hora(args.local, d,
+                                           args.subpasta_local))
+                print(f"  {d:%Y-%m-%d}: {n}/{MEIAS_HORAS_DIA} arquivos de "
+                      f"meia hora")
+            return
+        if not faltam:
+            print("Nada a fazer.")
+            return
+        t0 = time.time()
+        erros = processa_local(faltam, args.local, args.subpasta_local,
+                               args.minimo_meias_horas, dominio, base,
+                               caminhos, args.sobrescrever)
+        print(f"\nConcluído em {time.time()-t0:.0f}s: "
+              f"{len(faltam) - len(erros)} dias gravados"
+              + (f", {len(erros)} com erro" if erros else ""))
+        if erros:
+            sys.exit(1)
+        return
 
     if args.simular:
         for d in faltam[:3] + (["..."] if len(faltam) > 5 else []) + faltam[-2:]:
