@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================================
-# junta_figuras.sh — une 3 ou mais figuras num painel de linhas x colunas
+# junta_figuras.sh — une 2 ou mais figuras num painel de linhas x colunas
 # usando o ImageMagick (montage). Funciona com o ImageMagick 6 ("montage")
 # e com o 7 ("magick montage").
 #
 # Uso:
-#   ./junta_figuras.sh [opções] -o painel.png fig1.png fig2.png fig3.png ...
+#   ./junta_figuras.sh [opções] -o painel.png fig1.png fig2.png [fig3.png ...]
 #
 # Opções:
 #   -o ARQ     arquivo de saída (obrigatório; .png, .jpg, .pdf...)
@@ -107,10 +107,10 @@ fi
 args=(-tile "${colunas}x${linhas}" -geometry "$geometria"
       -background "$fundo" -gravity center -density "$dpi")
 if (( rotulos )); then
-    args+=(-label '%t')
+    args+=(-label '%t' -pointsize 18)
 fi
 if [[ -n $titulo ]]; then
-    args+=(-title "$titulo")
+    args+=(-title "$titulo" -pointsize 24)
 fi
 
 "${MONTAGE[@]}" "${args[@]}" "${figuras[@]}" "$saida"
