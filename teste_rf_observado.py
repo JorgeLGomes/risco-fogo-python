@@ -313,10 +313,58 @@ def teste_figura():
                        capture_output=True, text=True, timeout=600)
     assert r.returncode != 0 and "escopo" in (r.stdout + r.stderr)
 
+    # --minimo-dias: descarta as agregações com poucos campos (os meses
+    # incompletos das pontas do período)
+    mensal = os.path.join(dir_out, f"RF.OBS.MEDIA.{FIM:%Y%m}.nc")
+    n = rf_figura.dias_agregados(mensal)
+    assert n == 4, n                       # o período de teste tem 4 dias
+    assert rf_figura.dias_agregados(
+        os.path.join(dir_out, f"RF.OBS.{FIM:%Y%m%d}18.nc")) is None
+
+    alvo = os.path.join(TMP, "minimo.png")
+    r = subprocess.run([sys.executable, "rf_figura.py", curinga, "--painel",
+                        "--minimo-dias", "3", "--saida", alvo],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr      # 4 >= 3: nada some
+    assert "Descartado" not in r.stdout, r.stdout
+
+    r = subprocess.run([sys.executable, "rf_figura.py", curinga, "--painel",
+                        "--minimo-dias", "5", "--saida", alvo],
+                       capture_output=True, text=True, timeout=600)
+    saida = r.stdout + r.stderr
+    assert r.returncode != 0, saida        # todos têm 4 campos: sobra nada
+    assert "Descartado" in saida and "MEDIA" in saida, saida
+
     cmap, _ = rf_figura.escala()
     assert rf_figura.CORES[0] == "#17b617" and rf_figura.CORES[-1] == "#a70000"
-    print("rf_figura (mapa, painel, paleta do SLD, frequencia, percentil "
-          "e escopo periodo/mensal) ok")
+    print("rf_figura (mapa, painel, paleta do SLD, frequencia, percentil, "
+          "escopo periodo/mensal e --minimo-dias) ok")
+
+
+def teste_minimo_dias_agregacao():
+    """--minimo-dias no rf_observado: o mês incompleto não é agregado."""
+    dir_out = f"{BASE}/data/output/2.2/RF_OBS_SEMVEG_SEMTOPO/netcdf"
+    mensal = os.path.join(dir_out, f"RF.OBS.MEDIA.{FIM:%Y%m}.nc")
+    if os.path.exists(mensal):
+        os.remove(mensal)
+
+    cmd = [sys.executable, "rf_observado.py", "--base", BASE,
+           "--de", (FIM - dt.timedelta(days=4)).strftime("%Y%m%d"),
+           "--ate", FIM.strftime("%Y%m%d"),
+           "--sem-vegetacao", "--sem-topografia", "--so-agrega",
+           "--media-mensal", "--minimo-dias", "10"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    saida = r.stdout + r.stderr
+    assert r.returncode == 0, saida
+    assert "mês incompleto, não agregado" in saida, saida
+    assert not os.path.exists(mensal), "o mês incompleto não deveria existir"
+
+    # com o limiar abaixo do número de dias, volta a ser gerado
+    cmd[-1] = "3"
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert os.path.exists(mensal), r.stdout
+    print("--minimo-dias na agregacao (mes incompleto nao vira produto) ok")
 
 
 
@@ -329,6 +377,7 @@ if __name__ == "__main__":
         teste_agregacoes()
         teste_frequencia_percentil()
         teste_figura()
+        teste_minimo_dias_agregacao()
         print()
         print("TODOS OS TESTES DO RF_OBSERVADO PASSARAM")
     finally:

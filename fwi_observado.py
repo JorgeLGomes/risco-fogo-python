@@ -395,6 +395,10 @@ def main():
     parser.add_argument("--percentil", type=float, default=None,
                         help="Gera também o PERCENTIL da distribuição dos "
                              "dias (0–100) — ex.: --percentil 90.")
+    parser.add_argument("--minimo-dias", type=int, default=None,
+                        help="Não agrega os meses com menos de N dias — "
+                             "descarta os meses incompletos das pontas do "
+                             "período (ex.: --minimo-dias 20).")
     parser.add_argument("--var-agrega", default="FWI", choices=VARIAVEIS,
                         help="Componente agregado nas médias (padrão: FWI).")
     parser.add_argument("--precipitacao", default=None,
@@ -414,6 +418,10 @@ def main():
            else rf_config.padrao())
     base = (args.base or cfg["base"]).rstrip("/")
     caminhos = cfg["caminhos"]
+
+    # Chave do YAML (a CLI prevalece): mês incompleto não vira produto.
+    if args.minimo_dias is None:
+        args.minimo_dias = cfg["execucao"].get("minimo_dias")
 
     cfg_precip = dict(cfg.get("precipitacao")
                       or rf_config.PRECIPITACAO_PADRAO)
@@ -581,31 +589,38 @@ def main():
 
     var = args.var_agrega
 
-    for rotulo, operacao, extra in operacoes:
-        if args.media_mensal:
-            for (ano, mes), do_mes in rf_core.agrupa_por_mes(gravados):
-                saida = os.path.join(
-                    dir_saida,
-                    f"FWI.OBS.{var}.{rotulo}.{ano:04d}{mes:02d}.nc")
-                _, usados = rf_core.agrega_campos(
-                    [caminho(d) for d in do_mes], saida, operacao,
-                    titulo=(f"{var} observado — {rotulo} de {ano:04d}-"
-                            f"{mes:02d} ({len(do_mes)} dias)"),
-                    data_ref=do_mes[-1].replace(hour=hora), nome_var=var,
-                    **extra)
-                print(f"{var} {rotulo} {ano:04d}-{mes:02d} ({usados} dias): "
-                      f"{saida}")
+    def executa(caminhos, sufixo, rotulo_titulo, quando, quantos):
+        """Todas as métricas pedidas para um agrupamento, numa passagem
+        pelos arquivos."""
+        pedidos = [
+            (operacao,
+             extra,
+             os.path.join(dir_saida, f"FWI.OBS.{var}.{rotulo}.{sufixo}.nc"),
+             f"{var} observado — {rotulo} de {rotulo_titulo} "
+             f"({quantos} dias)")
+            for rotulo, operacao, extra in operacoes]
+        for (rotulo, _, _), (saida, usados) in zip(
+                operacoes, rf_core.agrega_varias(caminhos, pedidos,
+                                                 data_ref=quando,
+                                                 nome_var=var)):
+            print(f"{var} {rotulo} {rotulo_titulo} ({usados} dias): {saida}")
 
-        if faz_periodo:
-            saida = os.path.join(
-                dir_saida,
-                f"FWI.OBS.{var}.{rotulo}.{inicio:%Y%m%d}-{fim:%Y%m%d}.nc")
-            _, usados = rf_core.agrega_campos(
-                [caminho(d) for d in gravados], saida, operacao,
-                titulo=(f"{var} observado — {rotulo} de {inicio:%Y%m%d} a "
-                        f"{fim:%Y%m%d} ({len(gravados)} dias)"),
-                data_ref=fim.replace(hour=hora), nome_var=var, **extra)
-            print(f"{var} {rotulo} do período ({usados} dias): {saida}")
+    minimo = int(getattr(args, "minimo_dias", 0) or 0)
+    if args.media_mensal:
+        for (ano, mes), do_mes in rf_core.agrupa_por_mes(gravados):
+            if minimo and len(do_mes) < minimo:
+                print(f"{ano:04d}-{mes:02d}: {len(do_mes)} dia(s) "
+                      f"(< {minimo}) — mês incompleto, não agregado.")
+                continue
+            executa([caminho(d) for d in do_mes],
+                    f"{ano:04d}{mes:02d}", f"{ano:04d}-{mes:02d}",
+                    do_mes[-1].replace(hour=hora), len(do_mes))
+
+    if faz_periodo:
+        executa([caminho(d) for d in gravados],
+                f"{inicio:%Y%m%d}-{fim:%Y%m%d}",
+                f"{inicio:%Y%m%d} a {fim:%Y%m%d}",
+                fim.replace(hour=hora), len(gravados))
 
 
 if __name__ == "__main__":

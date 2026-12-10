@@ -47,6 +47,10 @@ Exemplos de uso:
     # BESM (acúmulos de 12 h agregados automaticamente): 6 meses
     python3 rf_previsto.py --fonte besm --horizontes 6m
 
+    # Previsão sazonal: rodada do BESM de 01/06, risco agregado em SON
+    # (RF diário de 01/09 a 30/11 -> média + frequência de dias >= 0,7)
+    python3 rf_previsto.py --fonte besm --data-final 20260601 --alvo SON
+
     # Ajustando os padrões de nome/variáveis das fontes via JSON
     python3 rf_previsto.py --fonte eta --horizontes 3m --config-fontes fontes.json
 
@@ -128,9 +132,145 @@ def parse_horizonte(token):
                      horas=int(m.group(3) or 0))
 
 
+# ---------------------------------------------------------------------------
+# Janela-alvo (período de interesse: trimestre, meses ou intervalo de datas)
+# ---------------------------------------------------------------------------
+
+_INICIAIS_MESES = "JFMAMJJASOND"
+# Métricas geradas na janela-alvo quando nenhuma agregação foi pedida
+# explicitamente: RF médio diário + frequência de dias com RF >= 0,7
+# (classes "alto" e "crítico").
+ALVO_FREQUENCIA_PADRAO = 0.7
+
+
+def _ultimo_dia_mes(ano, mes):
+    if mes == 12:
+        return 31
+    return (dt.datetime(ano, mes + 1, 1) - dt.timedelta(days=1)).day
+
+
+def _inicio_sigla(sigla):
+    """Índice (0-11) do 1º mês de uma sigla de meses consecutivos
+    (SON, DJF, JJAS, ...)."""
+    n = len(sigla)
+    achados = [i for i in range(12)
+               if all(sigla[k] == _INICIAIS_MESES[(i + k) % 12]
+                      for k in range(n))]
+    if len(achados) != 1:
+        raise argparse.ArgumentTypeError(
+            f"Sigla de meses inválida ou ambígua: '{sigla}' (use iniciais "
+            f"de meses CONSECUTIVOS, em inglês: DJF, MAM, JJA, SON, JJAS...).")
+    return achados[0]
+
+
+def parse_janela_alvo(texto, data_rodada):
+    """Interpreta a janela-alvo e devolve (inicio, fim, rotulo), com
+    ``inicio`` e ``fim`` como datetimes às 00 UTC (dias inclusivos).
+
+    Formatos aceitos:
+      - sigla de meses consecutivos, com ou sem ano: ``SON``, ``SON2026``,
+        ``DJF``, ``JJAS``. Sem ano, vale a PRIMEIRA ocorrência que começa
+        depois da data da rodada (rodada 20260601 + SON -> set-nov/2026;
+        rodada 20261015 + SON -> set-nov/2027). Com ano, o ano é o do 1º
+        mês (DJF2026 = dez/2026 a fev/2027);
+      - um mês ou intervalo de meses: ``202609`` ou ``202609-202611``;
+      - intervalo de datas: ``20260901-20261130``.
+    """
+    t = str(texto).strip().upper()
+
+    m = re.fullmatch(r"([A-Z]{2,12})(\d{4})?", t)
+    if m:
+        sigla, ano_txt = m.group(1), m.group(2)
+        i = _inicio_sigla(sigla)
+        n = len(sigla)
+
+        def janela(ano):
+            ini = dt.datetime(ano, i + 1, 1)
+            fim_m = soma_meses(ini, n - 1)
+            fim = fim_m.replace(day=_ultimo_dia_mes(fim_m.year, fim_m.month))
+            return ini, fim
+
+        if ano_txt:
+            ano = int(ano_txt)
+        else:
+            ano = data_rodada.year
+            if janela(ano)[0] <= data_rodada:
+                ano += 1
+        ini, fim = janela(ano)
+        return ini, fim, f"{sigla}{ano:04d}"
+
+    m = re.fullmatch(r"(\d{6})(?:-(\d{6}))?", t)
+    if m:
+        a = dt.datetime.strptime(m.group(1), "%Y%m")
+        b = dt.datetime.strptime(m.group(2) or m.group(1), "%Y%m")
+        fim = b.replace(day=_ultimo_dia_mes(b.year, b.month))
+        rotulo = (m.group(1) if not m.group(2)
+                  else f"{m.group(1)}-{m.group(2)}")
+        ini = a
+    else:
+        m = re.fullmatch(r"(\d{8})-(\d{8})", t)
+        if not m:
+            raise argparse.ArgumentTypeError(
+                f"Janela-alvo inválida: '{texto}'. Use uma sigla de meses "
+                f"(SON, SON2026, DJF, JJAS), AAAAMM, AAAAMM-AAAAMM ou "
+                f"AAAAMMDD-AAAAMMDD.")
+        ini = dt.datetime.strptime(m.group(1), "%Y%m%d")
+        fim = dt.datetime.strptime(m.group(2), "%Y%m%d")
+        rotulo = f"{m.group(1)}-{m.group(2)}"
+    if fim < ini:
+        raise argparse.ArgumentTypeError(
+            f"Janela-alvo invertida: '{texto}' (fim antes do início).")
+    return ini, fim, rotulo
+
+
+def previsoes_janela_alvo(args, inicio_modelo):
+    """Datas de previsão da janela-alvo (--alvo): passo diário por padrão,
+    de inicio a fim (inclusivos), descartando os dias que não são
+    posteriores à rodada. Devolve (previsoes, inicio, fim, rotulo)."""
+    try:
+        ini, fim, rotulo = parse_janela_alvo(args.alvo, inicio_modelo)
+    except argparse.ArgumentTypeError as exc:
+        sys.exit(f"Erro: {exc}")
+    passo = parse_horizonte(args.passo or "1d")
+    if isinstance(passo, dt.datetime) or not passo.positivo():
+        sys.exit("Erro: com --alvo, --passo deve ser um intervalo positivo "
+                 "(ex.: 1d).")
+    limite = fim + dt.timedelta(hours=23, minutes=59)
+    previsoes = []
+    n = 0
+    while True:
+        t = soma_meses(ini, passo.meses * n) + passo.delta * n
+        if t > limite:
+            break
+        if t > inicio_modelo:
+            previsoes.append(t)
+        n += 1
+    descartados = n - len(previsoes)
+    if descartados:
+        print(f"Aviso: {descartados} dia(s) da janela-alvo {rotulo} não são "
+              f"posteriores à rodada ({inicio_modelo:%Y%m%d}) e foram "
+              f"descartados.", file=sys.stderr)
+    if not previsoes:
+        sys.exit(f"Erro: a janela-alvo {rotulo} ({ini:%Y%m%d} a "
+                 f"{fim:%Y%m%d}) termina antes da rodada "
+                 f"({inicio_modelo:%Y%m%d}).")
+    return previsoes, ini, fim, rotulo
+
+
 def resolve_horizontes(args, inicio_modelo):
     """Monta a lista de datetimes de previsão a partir de --horizontes ou
-    do intervalo --de/--ate/--passo."""
+    do intervalo --de/--ate/--passo — ou da janela-alvo (--alvo), que
+    tem precedência sobre os horizontes."""
+    if getattr(args, "alvo", None):
+        if args.horizontes or args.de or args.ate:
+            print("Aviso: --alvo definido; --horizontes/--de/--ate são "
+                  "ignorados (a janela-alvo define as datas).",
+                  file=sys.stderr)
+        previsoes, ini, fim, rotulo = previsoes_janela_alvo(
+            args, inicio_modelo)
+        args.alvo_info = (ini, fim, rotulo)
+        return previsoes
+
     previsoes = []
 
     if args.horizontes:
@@ -352,6 +492,19 @@ def main():
                         help="Lista de horizontes separados por vírgula "
                              "(Nh, Nd, NdMh ou YYYYMMDDHH). "
                              "Ex.: 24h,3d,7d18h")
+    parser.add_argument("--alvo", default=None,
+                        help="Janela-alvo da previsão: calcula o RF de "
+                             "cada dia do período (passo 1d, ajustável com "
+                             "--passo) e agrega no período inteiro. Ex.: "
+                             "SON (próximo set-out-nov após a rodada), "
+                             "SON2026, DJF2026 (dez/26-fev/27), JJAS, "
+                             "202609-202611 ou 20260901-20261130. Sem "
+                             "--media/--maximo/--frequencia/--percentil, "
+                             "gera a MÉDIA e a FREQUÊNCIA de dias com RF >= "
+                             f"{ALVO_FREQUENCIA_PADRAO} "
+                             "(RF.PREV.MEDIA.SON2026.nc, "
+                             "RF.PREV.FREQ0.7.SON2026.nc). Substitui "
+                             "--horizontes/--de/--ate.")
     parser.add_argument("--de", default=None,
                         help="Início do intervalo de horizontes (ex.: 6h).")
     parser.add_argument("--ate", default=None,
@@ -442,6 +595,11 @@ def main():
     parser.add_argument("--percentil", type=float, default=None,
                         help="Gera também o PERCENTIL da distribuição das "
                              "previsões (0–100). Arquivos RF.PREV.P<N>.*")
+    parser.add_argument("--minimo-dias", type=int, default=None,
+                        help="Não agrega os meses com menos de N previsões "
+                             "— descarta os meses incompletos das pontas do "
+                             "horizonte (ex.: --minimo-dias 20, para não "
+                             "gerar o mapa do último mês que só tem 2 dias).")
     parser.add_argument("--so-agrega", action="store_true",
                         help="Não calcula nada: apenas agrega os arquivos "
                              "de previsão já existentes da rodada.")
@@ -576,8 +734,15 @@ def main():
     print("fim: >>>>>>" + data_final)
     print("modelo: >>>" + data_modelo)
     print("fonte: >>>>" + (fonte.nome if fonte else "gfs (composição legada)"))
-    print("previsoes: >" + ", ".join(p.strftime("%Y%m%d%H")
-                                     for p in previsoes))
+    if getattr(args, "alvo_info", None):
+        ini_a, fim_a, rot_a = args.alvo_info
+        print(f"alvo: >>>>>{rot_a} ({ini_a:%Y%m%d} a {fim_a:%Y%m%d}; "
+              f"{len(previsoes)} previsões, antecedência "
+              f"{(previsoes[0] - hoje).days} a {(previsoes[-1] - hoje).days}"
+              f" dias)")
+    else:
+        print("previsoes: >" + ", ".join(p.strftime("%Y%m%d%H")
+                                         for p in previsoes))
     print("precip.: >>" + rf_config.descricao_precipitacao(cfg_precip))
     print("rb_max: >>>" + str(args.rb_max))
     print("produto: >>" + produto)
@@ -708,11 +873,17 @@ def agrega_previsoes(args, previsoes, dir_output_netcdf):
     """Executa --media-mensal e --media sobre os arquivos de previsão
     existentes da rodada. Os campos são agrupados pela DATA VÁLIDA de cada
     previsão — com passo diário, o resultado é a média mensal do RF."""
+    alvo_info = getattr(args, "alvo_info", None)
+    if alvo_info and not rf_core.operacoes_pedidas(args):
+        # Janela-alvo sem agregação explícita: média + frequência padrão.
+        args.media = True
+        args.frequencia = ALVO_FREQUENCIA_PADRAO
     operacoes = rf_core.operacoes_pedidas(args)
     if not operacoes:
         return
-    # --frequencia/--percentil sozinhos valem para toda a rodada
-    faz_periodo = args.media or not args.media_mensal
+    # --frequencia/--percentil sozinhos valem para toda a rodada; com
+    # --alvo o período (a janela inteira) é sempre agregado.
+    faz_periodo = bool(alvo_info) or args.media or not args.media_mensal
 
     def caminho(previsao_dt):
         return os.path.join(dir_output_netcdf,
@@ -724,33 +895,48 @@ def agrega_previsoes(args, previsoes, dir_output_netcdf):
               file=sys.stderr)
         return
 
-    for rotulo, operacao, extra in operacoes:
-        if args.media_mensal:
-            for (ano, mes), do_mes in rf_core.agrupa_por_mes(disponiveis):
-                saida = os.path.join(
-                    dir_output_netcdf,
-                    f"RF.PREV.{rotulo}.{ano:04d}{mes:02d}.nc")
-                _, usados = rf_core.agrega_campos(
-                    [caminho(p) for p in do_mes], saida, operacao,
-                    titulo=(f"Risco de fogo previsto — {rotulo} de "
-                            f"{ano:04d}-{mes:02d} ({len(do_mes)} previsões)"),
-                    data_ref=do_mes[-1], **extra)
-                print(f"{rotulo} {ano:04d}-{mes:02d} ({usados} previsões): "
-                      f"{saida}")
+    def executa(caminhos, sufixo, rotulo_titulo, quando, quantos):
+        """Todas as métricas pedidas para um agrupamento, numa passagem
+        pelos arquivos (evita reler a série a cada métrica)."""
+        pedidos = [
+            (operacao,
+             extra,
+             os.path.join(dir_output_netcdf, f"RF.PREV.{rotulo}.{sufixo}.nc"),
+             f"Risco de fogo previsto — {rotulo} de {rotulo_titulo} "
+             f"({quantos} previsões)")
+            for rotulo, operacao, extra in operacoes]
+        for (rotulo, _, _), (saida, usados) in zip(
+                operacoes, rf_core.agrega_varias(caminhos, pedidos,
+                                                 data_ref=quando)):
+            print(f"{rotulo} {rotulo_titulo} ({usados} previsões): {saida}")
 
-        if faz_periodo:
-            saida = os.path.join(
-                dir_output_netcdf,
-                f"RF.PREV.{rotulo}.{disponiveis[0]:%Y%m%d}-"
-                f"{disponiveis[-1]:%Y%m%d}.nc")
-            _, usados = rf_core.agrega_campos(
-                [caminho(p) for p in disponiveis], saida, operacao,
-                titulo=(f"Risco de fogo previsto — {rotulo} de "
-                        f"{disponiveis[0]:%Y%m%d} a "
-                        f"{disponiveis[-1]:%Y%m%d} "
-                        f"({len(disponiveis)} previsões)"),
-                data_ref=disponiveis[-1], **extra)
-            print(f"{rotulo} da rodada ({usados} previsões): {saida}")
+    minimo = int(getattr(args, "minimo_dias", 0) or 0)
+    if args.media_mensal:
+        for (ano, mes), do_mes in rf_core.agrupa_por_mes(disponiveis):
+            # Meses incompletos das pontas do horizonte: o mapa de um mês
+            # com 2 dias não é comparável com o dos meses cheios.
+            if minimo and len(do_mes) < minimo:
+                print(f"{ano:04d}-{mes:02d}: {len(do_mes)} previsão(ões) "
+                      f"(< {minimo}) — mês incompleto, não agregado.")
+                continue
+            executa([caminho(p) for p in do_mes],
+                    f"{ano:04d}{mes:02d}", f"{ano:04d}-{mes:02d}",
+                    do_mes[-1], len(do_mes))
+
+    if faz_periodo and alvo_info:
+        ini_a, fim_a, rot_a = alvo_info
+        if len(disponiveis) < len(previsoes):
+            print(f"Aviso: janela-alvo {rot_a} com {len(disponiveis)} de "
+                  f"{len(previsoes)} previsões disponíveis.",
+                  file=sys.stderr)
+        executa([caminho(p) for p in disponiveis], rot_a,
+                f"{rot_a} ({ini_a:%Y%m%d} a {fim_a:%Y%m%d})",
+                disponiveis[-1], len(disponiveis))
+    elif faz_periodo:
+        executa([caminho(p) for p in disponiveis],
+                f"{disponiveis[0]:%Y%m%d}-{disponiveis[-1]:%Y%m%d}",
+                f"{disponiveis[0]:%Y%m%d} a {disponiveis[-1]:%Y%m%d}",
+                disponiveis[-1], len(disponiveis))
 
 
 if __name__ == "__main__":

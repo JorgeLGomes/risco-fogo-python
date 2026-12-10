@@ -101,7 +101,8 @@ EXECUCAO_CHAVES = ("fonte", "horizontes", "de", "ate", "passo", "data_final",
                    "rb_max", "produto", "jobs", "fallback_gfs", "sem_tif",
                    "fogograma", "sem_vegetacao", "sem_topografia",
                    "classe_veg", "media", "media_mensal", "maximo",
-                   "correcao_ur", "precipitacao")
+                   "correcao_ur", "precipitacao", "minimo_dias",
+                   "alvo", "frequencia", "percentil")
 
 # Seção "precipitacao": fonte da precipitação OBSERVADA.
 DOMINIO_PADRAO = "-60.05,29.95,-114.95,-30.05"    # latS,latN,lonW,lonE

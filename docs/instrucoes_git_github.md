@@ -282,7 +282,17 @@ git push origin main
 ```
 
 Por último, o MSWEP como fonte de precipitação observada e os ajustes de
-agregação/figuras:
+agregação/figuras. A mensagem é longa, então está pronta em
+`docs/mensagem_commit.txt` — use `-F` e não há risco de o console do
+Windows estragar aspas ou acentos:
+
+```powershell
+git add -A
+git commit -F docs\mensagem_commit.txt
+git push origin main
+```
+
+A versão com a mensagem escrita na própria linha de comando (equivalente):
 
 ```powershell
 git add -A
@@ -343,6 +353,34 @@ git push origin main
 ```
 
 E no servidor (ian01): `git pull`.
+
+### Meses incompletos nas agregações e nas figuras
+
+```powershell
+git add -A
+git commit -m "Descarta os meses incompletos das agregacoes e das figuras
+
+- rf_previsto/rf_observado/fwi_observado: --minimo-dias N (e a chave
+  execucao: minimo_dias no config.yaml) nao agrega os meses com menos de
+  N campos - nas pontas do horizonte de uma rodada sazonal o primeiro e o
+  ultimo mes tem poucos dias e o mapa deles nao e comparavel com o dos
+  meses cheios; a rodada informa o mes pulado e o motivo
+- rf_figura: --minimo-dias N filtra os arquivos JA gerados pelo atributo
+  dias_agregados (mapas diarios, que nao sao agregacoes, nunca sao
+  descartados); dias_agregados() le esse atributo
+- teste_rf_observado: --minimo-dias na figura (com e sem descarte, e o
+  caso em que sobra nada) e na agregacao (o mes incompleto nao vira
+  produto, e volta a existir com o limiar menor)
+- teste_rf e teste_besm_real: pulam com aviso quando os dados REAIS
+  (IMERG de exemplo, pacote do BESM) nao estao no servidor, em vez de
+  falhar; caminho ajustavel por RF_IMERG_TESTE e RF_BESM_TESTE
+- manual 5.7, 6.4 e 6.5, config_exemplo.yaml e README
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018KFk8utwos37nLgBoKuG3r"
+
+git push origin main
+```
 
 ## 6. Comandos úteis do dia a dia
 

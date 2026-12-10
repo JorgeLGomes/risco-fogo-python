@@ -295,6 +295,7 @@ Cada horizonte gera o seu `RF.PREV.{data}{hora}.nc`. Para obter o **risco médio
 | `--maximo` | operação | usa o **máximo** em vez da média (`RF.PREV.MAXIMO.*`) |
 | `--frequencia L` | operação **adicional** | nº de previsões com valor ≥ L e o **percentual** delas (`RF.PREV.FREQ<L>.*`, variáveis `dias` e `frequencia`) |
 | `--percentil N` | operação **adicional** | percentil N da distribuição (`RF.PREV.P<N>.*`) |
+| `--minimo-dias N` | filtro | não agrega os meses com menos de N previsões (meses incompletos das pontas do horizonte) |
 | `--so-agrega` | — | não recalcula nada: agrega os arquivos já existentes da rodada |
 
 As opções de agrupamento dizem **sobre o quê** agregar (o mês ou a rodada inteira) e as de operação dizem **como**. `--frequencia` e `--percentil` são acumulativas: pedidas junto com `--media-mensal`, geram, para cada mês, a média **e** os campos de frequência e percentil. Pedidas **sozinhas**, valem para a rodada inteira e produzem só o que foi pedido — `--frequencia 0.7` sem mais nada não gera arquivo de média.
@@ -347,6 +348,34 @@ python3 rf_figura.py "$S/RF.PREV.FREQ0.7.2026*.nc" --painel --colunas 4 \
 Aplicada às previsões, a frequência é a leitura mais próxima de uma **probabilidade**: com um único membro ela mede a fração de *dias* do mês acima do limiar; com um ensemble (quando os membros do BESM estiverem disponíveis), a mesma conta sobre os membros vira a probabilidade de o mês exceder o limiar.
 
 Atenção ao **passo**: ele tem a mesma unidade dos horizontes e precisa ser compatível com o intervalo — `--de 6h --ate 4d18h --passo 1m` não produz nada útil (o primeiro passo já ultrapassa o fim).
+
+### 5.8 Janela-alvo: previsão sazonal de um trimestre (--alvo)
+
+Para o risco previsto de um **período determinado** — por exemplo, a rodada do BESM iniciada em junho e o risco do trimestre setembro-outubro-novembro (SON) — use `--alvo`. O script calcula o RF de cada dia da janela (passo 1d; outro com `--passo`) e agrega no período inteiro. Os dias fora da janela não são calculados, e a série de 120 dias de cada dia usa o IMERG observado até a véspera da rodada e a precipitação prevista da fonte daí em diante.
+
+| Valor de `--alvo` | Janela |
+|---|---|
+| `SON` | próximo set-out-nov que começa depois da rodada (rodada 01/06/2026 → 01/09 a 30/11/2026) |
+| `SON2026`, `DJF2026` | ano explícito, o do 1º mês (`DJF2026` = dez/2026 a fev/2027) |
+| `JJAS`, `NDJ`... | qualquer sequência de 2 a 12 meses consecutivos (iniciais em inglês) |
+| `202609-202611`, `202610` | meses inteiros |
+| `20260901-20261130` | intervalo de datas (inclusivo) |
+
+Sem nenhuma métrica pedida, gera `RF.PREV.MEDIA.<rótulo>.nc` (RF médio diário) e `RF.PREV.FREQ0.7.<rótulo>.nc` (nº e % de dias com RF ≥ 0,7, classes alto e crítico). Com `--media`, `--maximo`, `--frequencia`, `--percentil` ou `--media-mensal`, gera exatamente o que foi pedido. `--alvo` substitui `--horizontes`/`--de`/`--ate`, e os dias da janela que não são posteriores à rodada são descartados com aviso.
+
+```bash
+# BESM de 01/06/2026 -> risco de SON/2026 (91 cálculos)
+python3 rf_previsto.py --fonte besm --data-final 20260601 --alvo SON --sem-tif
+
+# O mesmo pelo YAML (config_besm_sazonal.yaml), mudando a janela na CLI
+python3 rf_previsto.py --config config_besm_sazonal.yaml --alvo DJF
+
+# Acrescenta o P90 aos diários já calculados
+python3 rf_previsto.py --config config_besm_sazonal.yaml --so-agrega \
+    --percentil 90
+```
+
+O teste `teste_rf_alvo.py` cobre a interpretação das janelas e a rodada sintética BESM 01/06 → SON.
 
 ## 6. Preparo dos dados, RF observado e figuras (prepara_gfs, prepara_imerg, prepara_mswep, prepara_era5, rf_observado, rf_figura)
 
@@ -485,6 +514,7 @@ O fluxo completo é: `prepara_imerg.py` (precipitação do período **+ 119 dias
 | `--frequencia L` | `RF.OBS.FREQ<L>.*` — nº de dias com RF ≥ L (variável `dias`) e o percentual dos dias válidos (variável `frequencia`) |
 | `--percentil N` | `RF.OBS.P<N>.*` — percentil N da distribuição dos dias |
 | `--mergetime` | `RF.OBS.SERIE.{ini}-{fim}.nc` — todos os dias num só arquivo, com eixo de tempo |
+| `--minimo-dias N` | não agrega os meses com menos de N dias (meses incompletos das pontas do período) |
 | `--so-agrega` | não recalcula nada: agrega os diários **já existentes** no período |
 
 As médias ignoram valores ausentes ponto a ponto (a contagem efetiva de dias usados fica no atributo global `dias_agregados`), e os arquivos saem no mesmo formato dos diários — podem ser abertos no QGIS/GeoServer ou passados ao `rf_figura.py`.
@@ -533,6 +563,22 @@ Opções: `--painel` (vários campos numa figura) com `--colunas`, `--titulo`, `
 S=data/output/2.2/RF_PREV_BESM/netcdf/<modelo>
 python3 rf_figura.py "$S/RF.PREV.MEDIA.*.nc" --painel --colunas 4 --sem-periodo
 python3 rf_figura.py "$S/RF.PREV.MEDIA.*.nc" --so-periodo --saida media_rodada.png
+```
+
+**Meses incompletos (`--minimo-dias`).** Nas pontas do horizonte de uma rodada sazonal o primeiro e o último mês quase nunca estão completos: a rodada de 04/08/2026 cobre 27 dias de agosto e apenas 4 dias de setembro de 2027. O mapa de um mês com 4 dias não é comparável com o dos meses cheios — no limite, é um mapa diário disfarçado de climatologia — e, num painel, ainda estraga a escala comum. `--minimo-dias N` descarta as agregações feitas com menos de N campos, lendo o atributo `dias_agregados` que toda agregação do pipeline grava (arquivos que não são agregações, como os mapas diários, nunca são descartados):
+
+```bash
+python3 rf_figura.py "$S/RF.PREV.P90.*.nc" --painel --colunas 5 \
+    --sem-periodo --minimo-dias 20
+# Descartado(s) por ter menos de 20 campo(s): RF.PREV.P90.202709.nc (4)
+```
+
+O mesmo filtro existe na **geração**, e ali é ainda melhor: com `--minimo-dias 20` no `rf_previsto.py`, no `rf_observado.py` ou no `fwi_observado.py`, o mês incompleto sequer é agregado, e a rodada informa o motivo. Também pode ficar fixo no `config.yaml` (`execucao: minimo_dias: 20`):
+
+```bash
+python3 rf_previsto.py --config config_besm.yaml --so-agrega \
+    --media-mensal --percentil 90 --minimo-dias 20
+# 2027-09: 4 previsão(ões) (< 20) — mês incompleto, não agregado.
 ```
 
 O arquivo de frequência traz **duas** variáveis: `dias` (contagem, o padrão da figura) e `frequencia` (percentual dos dias válidos); `--var frequencia` troca de uma para a outra. O limiar aparece no rótulo da barra de cores, lido do atributo `limiar` do NetCDF, e o número de dias agregados vai no título.
@@ -636,7 +682,7 @@ python3 fwi_observado.py --de 20260701 --ate 20260731 --media-mensal \
     --frequencia 22 --percentil 90
 ```
 
-Detalhes de implementação: pontos sem nenhum campo válido (oceano, por exemplo) saem como ausentes, sem aviso na tela; valores ausentes são ignorados ponto a ponto (a frequência é sempre relativa aos **dias válidos** daquele ponto, e o número de dias entra no atributo `dias_agregados`); o percentil é calculado por blocos de latitude, para não carregar a série inteira na memória na grade de 1 km. O `rf_figura.py` reconhece os arquivos de frequência e usa uma escala sequencial de contagem em vez da paleta de risco.
+Detalhes de implementação: pontos sem nenhum campo válido (oceano, por exemplo) saem como ausentes, sem aviso na tela; valores ausentes são ignorados ponto a ponto (a frequência é sempre relativa aos **dias válidos** daquele ponto, e o número de dias entra no atributo `dias_agregados`); o percentil é calculado por blocos de latitude, para não carregar a série inteira na memória na grade de 1 km. Todas as métricas pedidas numa mesma execução compartilham **uma única leitura** dos arquivos, e o percentil usa ordenação direta em vez do `nanpercentile` do numpy (resultado idêntico, verificado no `teste_agregacao.py`): numa rodada sazonal de 396 campos em grade de 901 × 850, o percentil caiu de 55 s para 7 s. O `rf_figura.py` reconhece os arquivos de frequência e usa uma escala sequencial de contagem em vez da paleta de risco.
 
 ### 6.9 Fonte da precipitação observada: IMERG ou MSWEP (prepara_mswep.py)
 
@@ -806,6 +852,7 @@ python3 teste_rf_multifonte.py # valida o modo multifonte (Eta 13m, BESM 12h, JS
 python3 teste_prepara_gfs.py   # valida o preparo do GFS (idx, baldes, NetCDF)
 python3 teste_prepara_imerg.py # valida o preparo do IMERG (conversão, caminhos)
 python3 teste_mswep.py         # valida a fonte MSWEP (detecção da variável, recorte, conversão)
+python3 teste_agregacao.py     # valida média/máximo/frequência/percentil (equivalência e desempenho)
 python3 teste_prepara_era5.py  # valida o preparo da ERA5 (UR de T+Td, conversão)
 python3 teste_rf_observado.py  # valida o RF observado, as agregações e as figuras
 python3 teste_fwi.py           # valida o motor FWI (tabela de referência + xclim) e o FWI observado

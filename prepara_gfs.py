@@ -39,13 +39,15 @@ o necessário ao RF.
 
 Decodificação GRIB2: pygrib  ->  python3 -m pip install pygrib
 
-Precipitação diária: o APCP do GFS vem em "baldes" (acumulados de 6 h até
-+240 h e de 12 h de +240 h a +384 h). O acumulado diário de cada validade
-é a soma dos baldes que cobrem as 24 h anteriores (--acumulo 24h, padrão)
-ou o dia civil da validade (--acumulo dia). O intervalo de cada balde é
-lido do próprio GRIB — a mistura 6 h/12 h é tratada automaticamente.
-Além de +240 h, só existem validades a cada 12 h (as demais são puladas
-com aviso).
+Precipitação diária: o APCP do GFS vem em "baldes" de 6 h (o .idx traz
+também o acumulado desde o início, "0-N hour acc", que é ignorado). Os
+arquivos existem a cada 3 h até +384 h e os baldes de 6 h vão até o fim
+(conferido no .idx real em dez/2026; versões antigas do GFS tinham baldes
+de 12 h depois de +240 h). O acumulado diário de cada validade é a soma dos
+baldes que cobrem as 24 h anteriores (--acumulo 24h, padrão) ou o dia civil
+da validade (--acumulo dia). O intervalo de cada balde é lido do próprio
+GRIB, e a soma FALHA se os baldes não cobrirem a janela inteira (antes, um
+balde faltante deixava o acumulado menor sem aviso).
 
 Exemplos:
 
@@ -95,20 +97,19 @@ TENTATIVAS = 4
 # ---------------------------------------------------------------------------
 
 def fhoras_disponiveis(horas_max):
-    """Horas de previsão com arquivo no GFS: de 6 em 6 h até +240 h e de
-    12 em 12 h de +252 h a +384 h."""
-    fhoras = list(range(6, min(horas_max, 240) + 1, 6))
-    if horas_max > 240:
-        fhoras += list(range(252, min(horas_max, 384) + 1, 12))
-    return fhoras
+    """Horas de previsão a baixar: de 6 em 6 h até +384 h — o fim de cada
+    balde de APCP de 6 h. (O GFS atual publica arquivos a cada 3 h até
+    +384 h; baixar só de 12 em 12 h depois de +240 h perdia metade dos
+    baldes e, com eles, metade da chuva dos dias 11 a 16.)"""
+    return list(range(6, min(horas_max, 384) + 1, 6))
 
 
 def filtra_validades(validades):
-    """Remove (com aviso) validades sem arquivo no GFS (> +240 h fora do
-    passo de 12 h) e além do alcance (+384 h)."""
+    """Remove (com aviso) validades fora do passo de 6 h dos baldes ou
+    além do alcance (+384 h)."""
     ok, puladas = [], []
     for v in validades:
-        if v > 384 or (v > 240 and v % 12 != 0):
+        if v > 384 or v % 6 != 0:
             puladas.append(v)
         else:
             ok.append(v)
@@ -181,12 +182,25 @@ def soma_janela(baldes, valid_h, acumulo="24h"):
     total = None
     cobertos = []
     for (a, b), campo in baldes:
-        if a >= ini_j and b <= valid_h:
+        if a >= ini_j and b <= valid_h and (a, b) not in cobertos:
             total = campo.copy() if total is None else total + campo
             cobertos.append((a, b))
     if total is None:
         raise RuntimeError(
             f"Nenhum balde de precipitação cobre a janela ({ini_j},{valid_h}].")
+    # Os baldes somados precisam cobrir a janela exatamente, sem buraco
+    # e sem sobreposição — senão o acumulado diário sai errado em silêncio.
+    pos = ini_j
+    for a, b in sorted(cobertos):
+        if a != pos:
+            raise RuntimeError(
+                f"Baldes de precipitação não cobrem a janela "
+                f"({ini_j},{valid_h}] sem falhas: {sorted(cobertos)}.")
+        pos = b
+    if pos != valid_h:
+        raise RuntimeError(
+            f"Baldes de precipitação não cobrem a janela "
+            f"({ini_j},{valid_h}] até o fim: {sorted(cobertos)}.")
     return total, cobertos
 
 
@@ -351,7 +365,16 @@ def decodifica_grib(dados_grib, dominio, vento=True):
             if nome == "APCP" or g.parameterName.lower().startswith("total precip"):
                 ini = int(getattr(g, "startStep", 0))
                 fim = int(getattr(g, "endStep", 0))
-                prec_baldes.append(((ini, fim), campo))
+                # O GRIB traz o balde (ex.: 6-12) E o acumulado desde o
+                # início (0-12); o grib filter devolve os dois. Fica só o
+                # mais curto de cada hora final, senão a chuva é somada
+                # várias vezes.
+                atual = [i for i, ((a, b), _) in enumerate(prec_baldes)
+                         if b == fim]
+                if not atual:
+                    prec_baldes.append(((ini, fim), campo))
+                elif ini > prec_baldes[atual[0]][0][0]:
+                    prec_baldes[atual[0]] = ((ini, fim), campo)
             elif nome in ("2T", "T", "TMP") and "2" in str(g.level):
                 t2m = campo
             elif nome in ("2R", "R", "RH") and "2" in str(g.level):
@@ -494,7 +517,7 @@ def main():
     print(f"Saída:   {dirout}")
     print(f"Validades: {len(validades)} (+{validades[0]}h a "
           f"+{validades[-1]}h)"
-          + (f" | puladas (sem arquivo no GFS): "
+          + (f" | puladas (fora do passo de 6 h ou além de +384 h): "
              f"{','.join('+'+str(v)+'h' for v in puladas)}" if puladas else ""))
     print(f"Arquivos GRIB a baixar: {len(fhoras)} horários "
           f"(~{3 if not args.sem_vento else 2} MB cada no método s3)")

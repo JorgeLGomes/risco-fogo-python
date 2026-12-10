@@ -1,0 +1,69 @@
+# ============================================================================
+# Previsão SAZONAL do BESM T062 — risco de fogo de um trimestre-alvo
+# ============================================================================
+# Uso (rodada de 01/06 -> trimestre setembro-outubro-novembro):
+#     python3 rf_previsto.py --config config_besm_sazonal.yaml
+#
+# Outra rodada/janela sem editar o arquivo:
+#     python3 rf_previsto.py --config config_besm_sazonal.yaml \
+#         --data-final 20260501 --alvo JJAS
+#
+# Calcula o RF de CADA DIA da janela-alvo (01/09 a 30/11 = 91 cálculos; a
+# série de 120 dias de cada dia usa o IMERG observado até a véspera da
+# rodada e a precipitação prevista pelo BESM daí em diante) e agrega no
+# trimestre:
+#     RF.PREV.MEDIA.SON2026.nc     RF médio diário do trimestre
+#     RF.PREV.FREQ0.7.SON2026.nc   nº e % de dias com RF >= 0,7
+# Os dias fora da janela NÃO são calculados.
+#
+# Figuras:
+#     python3 rf_figura.py <saida>/RF.PREV.MEDIA.SON2026.nc
+# ============================================================================
+
+base: /p/projetos/grpeta/Team/jorge.gomes/risco-fogo-python
+
+fontes:
+  # Convenção real do pacote besm_queimada (CPTEC) — ver config_besm.yaml.
+  besm:
+    subdir: BESM/netcdf/{modelo}
+    layout: serie
+    padrao_prec: tmp_prec.nc
+    padrao_temp: tmp_t2mt.nc
+    padrao_ur: tmp_rsmt.nc
+    var_prec: prec
+    var_temp: t2mt
+    var_ur: rsmt
+    freq_prec: 1d
+    tipo_acumulo: intervalo
+    unidade_temp: K
+    unidade_ur: "%"
+    horizonte_max_dias: 396
+
+execucao:
+  fonte: besm
+  produto: RF_PREV_BESM_SAZONAL
+
+  # Data da rodada (diretório .../BESM/netcdf/{data}00).
+  data_final: "20260601"
+
+  # Janela-alvo: SON = próximo set-out-nov após a rodada. Também aceita
+  # SON2026, DJF2026 (dez/26-fev/27), JJAS, 202609-202611 ou
+  # 20260901-20261130.
+  alvo: SON
+  passo: 1d
+
+  # Métricas do trimestre. Sem nenhuma delas, o --alvo gera a média e a
+  # frequência de dias >= 0,7. Descomente para mudar/acrescentar:
+  media: true
+  frequencia: 0.7
+  # percentil: 90
+  # maximo: true          # substitui a média pelo máximo diário
+  # media_mensal: true    # acrescenta a média de cada mês do trimestre
+
+  rb_max: 0.9
+  jobs: 8
+  sem_tif: true
+
+  # Enquanto o mapa de vegetação e a topografia não estiverem disponíveis:
+  # sem_vegetacao: true
+  # sem_topografia: true

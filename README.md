@@ -27,6 +27,7 @@ teste_rf_previsto.py          # Teste de ponta a ponta do script genérico
 teste_rf_multifonte.py        # Teste do modo multifonte (Eta 13m, BESM 12h, fonte via JSON)
 teste_prepara_gfs.py          # Teste do preparo do GFS (idx, baldes 6h/12h)
 teste_mswep.py                # Teste da fonte MSWEP (detecção da variável, recorte, conversão)
+teste_agregacao.py            # Teste das agregações (média/máximo/frequência/percentil)
 config_exemplo.yaml           # Modelo comentado do arquivo de configuração
 config_besm.yaml              # Rodada sazonal do BESM: RF médio mensal de +1 a +13 meses
 config_mswep.yaml             # Rodada observada usando o MSWEP como precipitação
@@ -84,6 +85,8 @@ python3 rf_observado.py  --config config.yaml --meses 3 --sem-vegetacao --sem-to
 # Figuras: só os meses (--sem-periodo) ou só o campo do período todo
 python3 rf_figura.py "<saida>/RF.PREV.MEDIA.*.nc" --painel --sem-periodo
 python3 rf_figura.py "<saida>/RF.PREV.MEDIA.*.nc" --so-periodo
+# Descarta os meses incompletos das pontas do horizonte (< 20 dias)
+python3 rf_figura.py "<saida>/RF.PREV.P90.*.nc" --painel --sem-periodo --minimo-dias 20
 
 # Um mês fechado (julho/2026) + o risco MÉDIO do mês, e a figura
 python3 rf_observado.py --de 20260701 --ate 20260731 --media
@@ -120,6 +123,7 @@ python3 teste_rf_multifonte.py # modo multifonte (Eta/BESM)
 python3 teste_fwi.py          # motor FWI (tabela de referência + xclim) e FWI observado
 python3 teste_era5_horario.py # horário da ERA5 (fixo/solar) e escala da UR
 python3 teste_mswep.py        # fonte MSWEP (recorte, conversão, RF/FWI de ponta a ponta)
+python3 teste_agregacao.py    # agregações: equivalência ao numpy e desempenho
 ```
 
 Documentação completa em `docs/manual_usuario.md` (uso e operação),

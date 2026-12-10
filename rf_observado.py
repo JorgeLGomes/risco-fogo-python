@@ -296,6 +296,10 @@ def main():
                         help="Gera também o PERCENTIL da distribuição dos "
                              "dias (0–100) — ex.: --percentil 90. "
                              "Arquivos RF.OBS.P<N>.*")
+    parser.add_argument("--minimo-dias", type=int, default=None,
+                        help="Não agrega os meses com menos de N dias — "
+                             "descarta os meses incompletos das pontas do "
+                             "período (ex.: --minimo-dias 20).")
     parser.add_argument("--mergetime", action="store_true",
                         help="Gera também um único NetCDF com todos os dias "
                              "(RF.OBS.SERIE.{ini}-{fim}.nc).")
@@ -339,6 +343,10 @@ def main():
 
     correcao_ur = (args.correcao_ur
                    or cfg["execucao"].get("correcao_ur") or "ncl")
+
+    # Chave do YAML (a CLI prevalece): mês incompleto não vira produto.
+    if args.minimo_dias is None:
+        args.minimo_dias = cfg["execucao"].get("minimo_dias")
 
     inicio, fim = resolve_periodo(args)
     dias_analise = [inicio + dt.timedelta(days=i)
@@ -532,31 +540,39 @@ def agrega_periodo(args, dias_analise, dir_output_netcdf, hora, inicio, fim):
               file=sys.stderr)
         return
 
-    for rotulo, operacao, extra in operacoes:
+    def executa(caminhos, sufixo, rotulo_titulo, quando, quantos):
+        """Todas as métricas pedidas para um agrupamento, numa passagem."""
+        pedidos = [
+            (operacao,
+             extra,
+             os.path.join(dir_output_netcdf, f"RF.OBS.{rotulo}.{sufixo}.nc"),
+             f"Risco de fogo observado — {rotulo} de {rotulo_titulo} "
+             f"({quantos} dias)")
+            for rotulo, operacao, extra in operacoes]
+        for (rotulo, _, _), (saida, usados) in zip(
+                operacoes, rf_core.agrega_varias(caminhos, pedidos,
+                                                 data_ref=quando)):
+            print(f"{rotulo} {rotulo_titulo} ({usados} dias): {saida}")
+
+    minimo = int(getattr(args, "minimo_dias", 0) or 0)
+    if operacoes:
         if args.media_mensal:
             for (ano, mes), dias_mes in _por_mes(disponiveis):
-                saida = os.path.join(
-                    dir_output_netcdf,
-                    f"RF.OBS.{rotulo}.{ano:04d}{mes:02d}.nc")
-                _, usados = agrega(
-                    [caminho_do_dia(d) for d in dias_mes], saida, operacao,
-                    titulo=(f"Risco de fogo observado — {rotulo} de "
-                            f"{ano:04d}-{mes:02d} ({len(dias_mes)} dias)"),
-                    data_ref=dias_mes[-1].replace(hour=hora), **extra)
-                print(f"{rotulo} {ano:04d}-{mes:02d} ({usados} dias): "
-                      f"{saida}")
+                # Meses incompletos (o primeiro e o último do período)
+                # não são comparáveis com os meses cheios.
+                if minimo and len(dias_mes) < minimo:
+                    print(f"{ano:04d}-{mes:02d}: {len(dias_mes)} dia(s) "
+                          f"(< {minimo}) — mês incompleto, não agregado.")
+                    continue
+                executa([caminho_do_dia(d) for d in dias_mes],
+                        f"{ano:04d}{mes:02d}", f"{ano:04d}-{mes:02d}",
+                        dias_mes[-1].replace(hour=hora), len(dias_mes))
 
         if faz_periodo:
-            saida = os.path.join(
-                dir_output_netcdf,
-                f"RF.OBS.{rotulo}.{inicio:%Y%m%d}-{fim:%Y%m%d}.nc")
-            _, usados = agrega(
-                [caminho_do_dia(d) for d in disponiveis], saida, operacao,
-                titulo=(f"Risco de fogo observado — {rotulo} de "
-                        f"{inicio:%Y%m%d} a {fim:%Y%m%d} "
-                        f"({len(disponiveis)} dias)"),
-                data_ref=fim.replace(hour=hora), **extra)
-            print(f"{rotulo} do período ({usados} dias): {saida}")
+            executa([caminho_do_dia(d) for d in disponiveis],
+                    f"{inicio:%Y%m%d}-{fim:%Y%m%d}",
+                    f"{inicio:%Y%m%d} a {fim:%Y%m%d}",
+                    fim.replace(hour=hora), len(disponiveis))
 
     if args.mergetime:
         saida = os.path.join(

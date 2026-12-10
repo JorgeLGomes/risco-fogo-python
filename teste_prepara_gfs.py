@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Teste do prepara_gfs.py v2 (sem rede e sem pygrib).
 
-1. fhoras_disponiveis / filtra_validades: 6 h até +240, 12 h até +384.
+1. fhoras_disponiveis / filtra_validades: 6 em 6 h até +384 (GFS atual).
 2. parse_idx / acha_mensagens: interpretação do índice .idx e byte-ranges.
 3. parse_faixa_acumulo / soma_janela: composição do acumulado diário a
-   partir de baldes de 6 h e 12 h (inclusive a transição em +240 h).
+   partir de baldes de 6 h e 12 h, e falha quando há balde faltando ou
+   sobreposto (janela não coberta).
 4. indices_dominio: recorte com latitude decrescente e lon 0–360.
 5. grava_netcdf: arquivos aceitos pelos leitores do pipeline.
 """
@@ -21,12 +22,14 @@ import prepara_gfs as pg
 # 1. Horas de arquivo e validades
 # ---------------------------------------------------------------------------
 f = pg.fhoras_disponiveis(384)
-assert f[0] == 6 and 240 in f and 246 not in f and 252 in f and f[-1] == 384
+assert f == list(range(6, 385, 6))      # baldes de 6 h até o fim
 assert pg.fhoras_disponiveis(48) == [6, 12, 18, 24, 30, 36, 42, 48]
 
 ok, puladas = pg.filtra_validades(list(range(6, 385, 6)))
-assert 240 in ok and 252 in ok and 384 in ok
-assert 246 in puladas and 258 in puladas
+assert ok == list(range(6, 385, 6)) and puladas == []
+assert 354 in ok                        # +14d18h, usado no produto semanal
+_, pul3 = pg.filtra_validades([3, 9, 351])
+assert pul3 == [3, 9, 351]              # fora do passo de 6 h
 ok2, _ = pg.filtra_validades([390, 396])
 assert ok2 == []
 print("Teste 1 (fhoras e validades) ok")
@@ -96,7 +99,28 @@ assert np.allclose(total, 24.0) and usados == [(360, 372), (372, 384)]
 # acúmulo "dia": às 18 h, o dia civil começou em 0
 total, usados = pg.soma_janela(baldes, 18, "dia")
 assert np.allclose(total, 18.0) and usados == [(0, 6), (6, 12), (12, 18)]
-print("Teste 3 (soma dos baldes 6h/12h) ok")
+# GFS atual: baldes de 6 h até +384 h
+baldes6 = [balde(h - 6, h) for h in range(6, 385, 6)]
+for v in (252, 264, 354, 384):
+    total, usados = pg.soma_janela(baldes6, v, "24h")
+    assert np.allclose(total, 24.0) and len(usados) == 4, (v, usados)
+# balde faltando (o erro antigo: só f252, f264...) -> falha, não soma menos
+falta = [b for b in baldes6 if b[0] != (246, 252)]
+try:
+    pg.soma_janela(falta, 264, "24h")
+    raise AssertionError("deveria falhar com balde faltando")
+except RuntimeError:
+    pass
+# acumulado desde o início junto do balde (grib filter) -> falha
+try:
+    pg.soma_janela(baldes6[:4] + [balde(0, 24)], 24, "24h")
+    raise AssertionError("deveria falhar com baldes sobrepostos")
+except RuntimeError:
+    pass
+# balde repetido (f006 traz duas mensagens 0-6) conta uma vez só
+total, usados = pg.soma_janela([balde(0, 6), balde(0, 6)], 6, "24h")
+assert np.allclose(total, 6.0) and usados == [(0, 6)]
+print("Teste 3 (soma dos baldes 6h/12h, cobertura da janela) ok")
 
 # ---------------------------------------------------------------------------
 # 4. Recorte de domínio (lat decrescente como no GRIB do GFS, lon 0-360)

@@ -245,6 +245,22 @@ execucao:
   correcao_ur: ncl
 
   # --------------------------------------------------------------------------
+  # Meses incompletos das pontas do horizonte
+  # --------------------------------------------------------------------------
+  # Numa rodada sazonal, o primeiro e o último mês do horizonte quase nunca
+  # estão completos (ex.: a rodada de 04/ago cobre só 27 dias de agosto e
+  # 4 dias do setembro seguinte). O mapa desses meses não é comparável com
+  # o dos meses cheios — e, no caso extremo de 1 ou 2 dias, é só um mapa
+  # diário disfarçado de climatologia.
+  #
+  #   minimo_dias: 20   -> meses com menos de 20 campos não são agregados
+  #
+  # A mesma chave existe como --minimo-dias na CLI (que prevalece) e no
+  # rf_figura.py, para filtrar arquivos JÁ gerados pelo atributo
+  # dias_agregados.
+  # minimo_dias: 20
+
+  # --------------------------------------------------------------------------
   # Agregações (RF médio) — também disponíveis na CLI
   # --------------------------------------------------------------------------
   #   media_mensal: true   -> RF.PREV.MEDIA.AAAAMM.nc (um por mês-calendário)

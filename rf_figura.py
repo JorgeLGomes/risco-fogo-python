@@ -202,6 +202,19 @@ def agrupamento_do_arquivo(caminho):
     return "diario"
 
 
+def dias_agregados(caminho):
+    """Nº de campos que entraram na agregação (atributo ``dias_agregados``,
+    gravado por todas as agregações do pipeline). Devolve None em arquivos
+    que não são agregados — um mapa diário, por exemplo."""
+    import xarray as xr
+    with xr.open_dataset(caminho, decode_times=False) as ds:
+        valor = ds.attrs.get("dias_agregados")
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
 def mascara_oceano(dados, lat, lon):
     """Aplica NaN sobre o oceano (útil para campos gerados sem o mapa de
     vegetação, que não trazem a máscara d'água). Sem o pacote
@@ -266,6 +279,12 @@ def main():
     escopo.add_argument("--so-periodo", action="store_true",
                         help="Plota SOMENTE o arquivo do período inteiro "
                              "(…AAAAMMDD-AAAAMMDD.nc).")
+    parser.add_argument("--minimo-dias", type=int, default=None,
+                        help="Ignora as agregações feitas com menos de N "
+                             "campos (atributo dias_agregados) — descarta "
+                             "os meses incompletos das pontas do horizonte, "
+                             "ex.: --minimo-dias 20. Arquivos que não são "
+                             "agregações (mapas diários) sempre entram.")
     args = parser.parse_args()
 
     caminhos = []
@@ -295,6 +314,28 @@ def main():
         if len(selecionados) != antes:
             print(f"Escopo: {len(selecionados)} de {antes} arquivo(s) "
                   f"({'período inteiro' if args.so_periodo else 'mensais/diários'}).")
+        caminhos = selecionados
+
+    # Meses incompletos: nas pontas do horizonte de uma rodada sazonal o
+    # primeiro e o último mês têm poucos dias, e o mapa deles não é
+    # comparável com o dos meses cheios.
+    if args.minimo_dias is not None:
+        minimo = int(args.minimo_dias)
+        selecionados, descartados = [], []
+        for caminho in caminhos:
+            n = dias_agregados(caminho)
+            if n is not None and n < minimo:
+                descartados.append((os.path.basename(caminho), n))
+            else:
+                selecionados.append(caminho)
+        if descartados:
+            print(f"Descartado(s) por ter menos de {minimo} campo(s): "
+                  + ", ".join(f"{nome} ({n})" for nome, n in descartados))
+        if not selecionados:
+            sys.exit(
+                f"Erro: nenhum arquivo com pelo menos {minimo} campo(s) "
+                f"agregado(s). Reduza --minimo-dias ou confira o atributo "
+                f"dias_agregados dos arquivos.")
         caminhos = selecionados
 
     # Campos de frequência (variáveis "dias"/"frequencia") têm escala

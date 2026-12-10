@@ -557,8 +557,8 @@ cp ${dir_output_tif}/RF.PREV.T1.????????18.tif ${dir_output_tif}/RF.PREV.T14.tif
 rm ${dir_output_tif}/RF.PREV.2*.tif
 
 # enviando via lftp arquivos para area geroserver terrabrasilis
-lftp -u 'helder,HelQuEim@da5' sftp://150.163.2.29 -e "cd /dados/vms/cluster/geoserver/cluster/gs_datadir/data_file; put "${dir_output_tif}/RF.PREV.T7.tif" ; quit"
-lftp -u 'helder,HelQuEim@da5' sftp://150.163.2.29 -e "cd /dados/vms/cluster/geoserver/cluster/gs_datadir/data_file; put "${dir_output_tif}/RF.PREV.T14.tif" ; quit"
+lftp -u "${LFTP_USUARIO},${LFTP_SENHA}" sftp://150.163.2.29 -e "cd /dados/vms/cluster/geoserver/cluster/gs_datadir/data_file; put "${dir_output_tif}/RF.PREV.T7.tif" ; quit"
+lftp -u "${LFTP_USUARIO},${LFTP_SENHA}" sftp://150.163.2.29 -e "cd /dados/vms/cluster/geoserver/cluster/gs_datadir/data_file; put "${dir_output_tif}/RF.PREV.T14.tif" ; quit"
 
 # enviando via scp arquivos para area dados do volume cianorte / geoserver dados.inpe
 scp ${dir_output_tif}/RF.PREV.T7.tif pedro.lagden@150.163.212.54:/prod_qmd2/INPE_FireRiskModel/data/output/2.2/RF_PREV/tif/

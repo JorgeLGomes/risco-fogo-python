@@ -57,8 +57,12 @@ N_PREVISOES = 2        # São geradas 2 previsões (7 e 14 dias).
 JOBS_PADRAO = 2        # Equivalente ao "parallel -j 2".
 
 # Envio para o geoserver terrabrasilis (lftp) e para o volume cianorte (scp).
-LFTP_USUARIO = "helder"
-LFTP_SENHA = "HelQuEim@da5"
+# As credenciais do lftp NÃO ficam no código. Defina no ambiente:
+#   export RF_LFTP_USUARIO=...   export RF_LFTP_SENHA=...
+# ou use uma linha "machine 150.163.2.29 login ... password ..." no
+# ~/.netrc (chmod 600): sem RF_LFTP_SENHA, o lftp lê o ~/.netrc sozinho.
+LFTP_USUARIO = os.environ.get("RF_LFTP_USUARIO", "")
+LFTP_SENHA = os.environ.get("RF_LFTP_SENHA", "")
 LFTP_SERVIDOR = "sftp://150.163.2.29"
 LFTP_DIR_REMOTO = ("/dados/vms/cluster/geoserver/cluster/"
                    "gs_datadir/data_file")
@@ -299,12 +303,20 @@ def main():
     # -----------------------------------------------------------------------
     if not args.sem_envio:
         # Envio via lftp para a área do geoserver terrabrasilis.
+        # A senha vai pela variável LFTP_PASSWORD (--env-password), e não
+        # na linha de comando, onde ficaria visível no "ps".
+        if LFTP_USUARIO and LFTP_SENHA:
+            autenticacao = ["-u", LFTP_USUARIO, "--env-password"]
+            ambiente = dict(os.environ, LFTP_PASSWORD=LFTP_SENHA)
+        else:
+            print("Aviso: RF_LFTP_USUARIO/RF_LFTP_SENHA não definidos; o "
+                  "lftp usará o ~/.netrc.", file=sys.stderr)
+            autenticacao, ambiente = [], None
         for tif in (tif_t7, tif_t14):
             comando = (f'cd {LFTP_DIR_REMOTO}; put "{tif}" ; quit')
             subprocess.run(
-                ["lftp", "-u", f"{LFTP_USUARIO},{LFTP_SENHA}",
-                 LFTP_SERVIDOR, "-e", comando],
-                check=False)
+                ["lftp", *autenticacao, LFTP_SERVIDOR, "-e", comando],
+                env=ambiente, check=False)
 
         # Envio via scp para a área de dados do volume cianorte / geoserver.
         for tif in (tif_t7, tif_t14):

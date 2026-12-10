@@ -28,7 +28,20 @@ BASE = "/tmp/teste_besm_real"
 DATA_FINAL = "20260804"          # data da rodada real do BESM
 HOJE = dt.datetime.strptime(DATA_FINAL, "%Y%m%d")
 MODELO = DATA_FINAL + "00"
-DADOS_REAIS = "/mnt/user-data/uploads/besm_queimada"
+DADOS_REAIS = os.environ.get("RF_BESM_TESTE",
+                             "/mnt/user-data/uploads/besm_queimada")
+
+# Este teste depende do pacote REAL do BESM (tmp_prec.nc, tmp_t2mt.nc,
+# tmp_rsmt.nc). Onde ele não existir, o teste se pula em vez de falhar —
+# a lógica multifonte já é coberta pelo teste_rf_multifonte.py, que usa
+# arquivos sintéticos.
+_faltando = [a for a in ("tmp_prec.nc", "tmp_t2mt.nc", "tmp_rsmt.nc")
+             if not os.path.exists(os.path.join(DADOS_REAIS, a))]
+if _faltando:
+    print(f"Dados reais do BESM ausentes em {DADOS_REAIS} "
+          f"({', '.join(_faltando)}) — teste pulado.")
+    print("(aponte outro diretório com RF_BESM_TESTE=...)")
+    raise SystemExit(0)
 
 shutil.rmtree(BASE, ignore_errors=True)
 rng = np.random.default_rng(21)

@@ -717,6 +717,18 @@ man.push(...codigo([
   "python3 rf_figura.py \"$S/RF.PREV.MEDIA.*.nc\" --painel --colunas 4 --sem-periodo",
   "python3 rf_figura.py \"$S/RF.PREV.MEDIA.*.nc\" --so-periodo --saida media_rodada.png",
 ]));
+man.push(p([{ t: "Meses incompletos (--minimo-dias). ", b: true }, { t: "Nas pontas do horizonte de uma rodada sazonal o primeiro e o último mês quase nunca estão completos: a rodada de 04/08/2026 cobre 27 dias de agosto e apenas 4 dias de setembro de 2027. O mapa de um mês com 4 dias não é comparável com o dos meses cheios - no limite, é um mapa diário disfarçado de climatologia - e, num painel, ainda estraga a escala comum. --minimo-dias N descarta as agregações feitas com menos de N campos, lendo o atributo dias_agregados que toda agregação do pipeline grava (arquivos que não são agregações, como os mapas diários, nunca são descartados)." }]));
+man.push(...codigo([
+  "python3 rf_figura.py \"$S/RF.PREV.P90.*.nc\" --painel --colunas 5 \\",
+  "    --sem-periodo --minimo-dias 20",
+  "# Descartado(s) por ter menos de 20 campo(s): RF.PREV.P90.202709.nc (4)",
+]));
+man.push(p("O mesmo filtro existe na geração, e ali é ainda melhor: com --minimo-dias 20 no rf_previsto.py, no rf_observado.py ou no fwi_observado.py, o mês incompleto sequer é agregado, e a rodada informa o motivo. Tambem pode ficar fixo no config.yaml (execucao: minimo_dias: 20)."));
+man.push(...codigo([
+  "python3 rf_previsto.py --config config_besm.yaml --so-agrega \\",
+  "    --media-mensal --percentil 90 --minimo-dias 20",
+  "# 2027-09: 4 previsao(oes) (< 20) - mes incompleto, nao agregado.",
+]));
 man.push(p("O arquivo de frequência traz duas variáveis: dias (contagem, o padrão da figura) e frequencia (percentual dos dias válidos); --var frequencia troca de uma para a outra. O limiar aparece no rótulo da barra de cores, lido do atributo limiar do NetCDF, e o número de dias agregados vai no título."));
 man.push(...codigo([
   "# Julho/2026: gerar as tres agregacoes e depois as figuras",
@@ -795,7 +807,7 @@ man.push(...codigo([
   "python3 fwi_observado.py --de 20260701 --ate 20260731 --media-mensal \\",
   "    --frequencia 22 --percentil 90",
 ]));
-man.push(p("Detalhes de implementação: pontos sem nenhum campo válido (oceano, por exemplo) saem como ausentes, sem aviso na tela; valores ausentes são ignorados ponto a ponto (a frequência é sempre relativa aos dias válidos daquele ponto, e o número de dias entra no atributo dias_agregados); o percentil é calculado por blocos de latitude, para não carregar a série inteira na memória na grade de 1 km. O rf_figura.py reconhece os arquivos de frequência e usa uma escala sequencial de contagem em vez da paleta de risco."));
+man.push(p("Detalhes de implementação: pontos sem nenhum campo válido (oceano, por exemplo) saem como ausentes, sem aviso na tela; valores ausentes são ignorados ponto a ponto (a frequência é sempre relativa aos dias válidos daquele ponto, e o número de dias entra no atributo dias_agregados); o percentil é calculado por blocos de latitude, para não carregar a série inteira na memória na grade de 1 km. Todas as métricas pedidas numa mesma execução compartilham uma única leitura dos arquivos, e o percentil usa ordenação direta em vez do nanpercentile do numpy (resultado idêntico, verificado no teste_agregacao.py): numa rodada sazonal de 396 campos em grade de 901 × 850, o percentil caiu de 55 s para 7 s. O rf_figura.py reconhece os arquivos de frequência e usa uma escala sequencial de contagem em vez da paleta de risco."));
 
 man.push(h2("6.9 Fonte da precipitação observada: IMERG ou MSWEP (prepara_mswep.py)"));
 man.push(p("A precipitação observada alimenta os 119 dias da janela do RF previsto, o RF observado e o FWI observado. Por padrão ela vem do IMERG, baixado pelo prepara_imerg.py. Como alternativa, o pipeline lê o MSWEP (Multi-Source Weighted-Ensemble Precipitation), que já está no disco do CPTEC e portanto dispensa download:"));
