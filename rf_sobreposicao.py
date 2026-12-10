@@ -89,52 +89,112 @@ def media_em_blocos(dados, lat, lon, graus):
             lon[:nx].reshape(-1, k).mean(axis=1))
 
 
-def desenha_focos(ax, args, prev, lat, lon):
+def desenha_focos(ax, args, prev, lat, lon, ax_painel=None):
     """Pontos nas células com foco (tamanho ~ log do nº de focos) e a
     fração dos focos em cada classe do RF previsto. Devolve a linha de
     título."""
     focos, lat_f, lon_f, at_f = le(args.focos, args.var_focos)
     focos = np.where(np.isfinite(focos), focos, 0.0)
-    jj, ii = np.nonzero(focos >= args.min_focos)
+    jj, ii = np.nonzero(focos > 0)
     n = focos[jj, ii]
     unidade = "focos" if at_f.get("_variavel") == "focos" else "dias c/ foco"
     periodo = at_f.get("periodo") or os.path.basename(args.focos)
     import re
     periodo = re.sub(r"(\d{4})-(\d{2})-(\d{2})", r"\3/\2/\1", periodo)
     sat = at_f.get("satelite", "")
-    texto = f"Focos detectados (pontos): {periodo}" + \
+    texto = (f"Focos detectados (pontos): {periodo}" if ax_painel is None
+             else f"Focos detectados: {periodo}") + \
         (f" — {sat}" if sat else "")
     if n.size == 0:
         print("AVISO: nenhuma célula com foco no arquivo/limiar dado.",
               file=sys.stderr)
         return texto + " — nenhum foco"
-    nmax = float(n.max())
+    # --- desenho: soma em caixas de --agregar-focos graus ---------------
+    passo_f = float(np.median(np.abs(np.diff(lon_f)))) if lon_f.size > 1 \
+        else 0.25
+    agregado = args.agregar_focos > passo_f * 1.01
+    caixa = args.agregar_focos if agregado else passo_f
+    # caixas alinhadas à borda do domínio do previsto
+    x0 = lon.min() - (lon[1] - lon[0]) / 2 if lon.size > 1 else lon.min()
+    y0 = lat.min() - (lat[1] - lat[0]) / 2 if lat.size > 1 else lat.min()
+    x1 = lon.max() + (x0 - lon.min()) * -1
+    y1 = lat.max() + (y0 - lat.min()) * -1
+    bx = np.arange(x0, x1 + caixa * 0.999, caixa)
+    by = np.arange(y0, y1 + caixa * 0.999, caixa)
+    soma, _, _ = np.histogram2d(lat_f[jj], lon_f[ii], bins=[by, bx],
+                                weights=n)
+    rotulo_caixa = (f"caixa de {caixa:g}°".replace(".", ",") if agregado
+                    else "célula")
 
-    def diametro(v):
-        return args.tamanho_focos * (0.35 + 0.65 * np.log1p(v)
-                                     / np.log1p(nmax))
-    tamanhos = diametro(n) ** 2
-    ordem = np.argsort(n)          # maiores por cima
-    marcador = "s" if args.marcador_focos == "quadrado" else "o"
-    preench = args.cor_focos if args.focos_preenchidos else "none"
-    ax.scatter(lon_f[ii][ordem], lat_f[jj][ordem], s=tamanhos[ordem],
-               marker=marcador, facecolors=preench,
-               edgecolors=args.cor_focos, linewidths=args.largura_focos,
-               alpha=0.85, zorder=4)
-    # legenda de tamanhos
-    from matplotlib.lines import Line2D
-    exemplos = sorted({max(1.0, float(args.min_focos)),
-                       float(np.round(np.sqrt(nmax))), nmax})
-    exemplos = [e for e in exemplos if args.min_focos <= e <= nmax] or [nmax]
-    alcas = [Line2D([0], [0], marker=marcador, linestyle="",
-                    markersize=diametro(e), markerfacecolor=preench,
-                    markeredgecolor=args.cor_focos,
-                    markeredgewidth=args.largura_focos, alpha=0.85)
-             for e in exemplos]
-    ax.add_artist(ax.legend(alcas, [f"{int(e)}" for e in exemplos],
-                            title=unidade.capitalize() + " por célula",
-                            loc="lower right", fontsize=7,
-                            title_fontsize=7, framealpha=0.85))
+    if ax_painel is not None:
+        # Painel próprio: nº de focos por caixa, mesma área do previsto
+        from matplotlib.colors import LogNorm
+        mostra = np.where(soma >= max(args.min_focos, 1), soma, np.nan)
+        vmax = float(np.nanmax(mostra)) if np.isfinite(mostra).any() else 1
+        im = ax_painel.pcolormesh(bx, by, mostra, cmap=args.escala_focos,
+                                  norm=LogNorm(vmin=max(args.min_focos, 1),
+                                               vmax=max(vmax, 2)),
+                                  shading="flat")
+        if not args.sem_mascara:
+            # contorno do continente, para referência
+            terra = np.isfinite(prev).astype(float)
+            ax_painel.contour(lon, lat, terra, levels=[0.5], colors="0.4",
+                              linewidths=0.4)
+        cb = ax_painel.figure.colorbar(im, ax=ax_painel,
+                                       orientation="horizontal",
+                                       fraction=0.05, pad=0.08, aspect=40)
+        cb.set_label(f"{unidade.capitalize()} por {rotulo_caixa} "
+                     "(escala log)", fontsize=8)
+        cb.ax.tick_params(labelsize=7)
+        ax_painel.set_xlim(lon.min(), lon.max())
+        ax_painel.set_ylim(lat.min(), lat.max())
+    else:
+        cj, ci = np.nonzero(soma >= max(args.min_focos, 1e-9))
+        n_d = soma[cj, ci]
+        y_d = (by[:-1] + caixa / 2)[cj]
+        x_d = (bx[:-1] + caixa / 2)[ci]
+        if n_d.size == 0:
+            print("AVISO: nenhuma caixa atinge --min-focos.", file=sys.stderr)
+            n_d = np.array([1.0])
+            x_d = y_d = np.array([np.nan])
+        nmax = float(n_d.max())
+        if args.tamanho_focos:
+            dmax = args.tamanho_focos
+        else:                     # o tamanho da caixa no mapa, em pontos
+            larg_pol = ax.get_position().width * ax.figure.get_figwidth()
+            dmax = 0.95 * larg_pol * 72 * caixa / float(np.ptp(lon) or 1)
+            dmax = float(np.clip(dmax, 2.0, 30.0))
+
+        def diametro(v):
+            if nmax <= 1:
+                return dmax * 0.6
+            return dmax * (0.3 + 0.7 * np.log1p(v) / np.log1p(nmax))
+        ordem = np.argsort(n_d)[::-1]      # menores por cima das maiores
+        marcador = "s" if args.marcador_focos == "quadrado" else "o"
+        preench = args.cor_focos if args.focos_preenchidos else "none"
+        ax.scatter(x_d[ordem], y_d[ordem], s=diametro(n_d[ordem]) ** 2,
+                   marker=marcador, facecolors=preench,
+                   edgecolors=args.cor_focos, linewidths=args.largura_focos,
+                   alpha=0.85, zorder=4)
+        ax.set_xlim(lon.min(), lon.max())
+        ax.set_ylim(lat.min(), lat.max())
+        # legenda de tamanhos
+        from matplotlib.lines import Line2D
+        exemplos = sorted({max(1.0, float(args.min_focos)),
+                           float(np.round(np.sqrt(nmax))), nmax})
+        exemplos = ([e for e in exemplos if args.min_focos <= e <= nmax]
+                    or [nmax])
+        alcas = [Line2D([0], [0], marker=marcador, linestyle="",
+                        markersize=diametro(e), markerfacecolor=preench,
+                        markeredgecolor=args.cor_focos,
+                        markeredgewidth=args.largura_focos, alpha=0.85)
+                 for e in exemplos]
+        ax.add_artist(ax.legend(alcas, [f"{int(e)}" for e in exemplos],
+                                title=f"{unidade.capitalize()} por "
+                                      + rotulo_caixa,
+                                loc="lower right", fontsize=7,
+                                title_fontsize=7, framealpha=0.85,
+                                labelspacing=1.0, borderpad=0.8))
 
     # Em que classe do previsto caíram os focos (célula mais próxima)
     def mais_proximo(centros, x):
@@ -195,10 +255,21 @@ def main():
                    help="Só desenha células com pelo menos N (padrão: 1).")
     p.add_argument("--cor-focos", default="black",
                    help="Cor dos pontos de foco (padrão: black).")
-    p.add_argument("--tamanho-focos", type=float, default=5.0,
-                   help="Diâmetro máximo dos pontos, em pontos tipográficos "
-                        "(padrão: 5; a célula com mais focos usa esse "
-                        "tamanho).")
+    p.add_argument("--agregar-focos", type=float, default=1.0,
+                   help="Para o DESENHO, soma os focos em caixas de N graus "
+                        "(padrão: 1; 0 = grade do arquivo). Na grade fina "
+                        "os pontos se sobrepõem e o mapa fica preto. As "
+                        "estatísticas usam sempre a grade original.")
+    p.add_argument("--tamanho-focos", type=float, default=None,
+                   help="Diâmetro máximo dos marcadores, em pontos "
+                        "tipográficos (padrão: o tamanho da caixa de "
+                        "agregação no mapa).")
+    p.add_argument("--focos-em-painel", action="store_true",
+                   help="Em vez de pontos sobre o previsto, desenha os focos "
+                        "num painel ao lado, na mesma área e escala de "
+                        "caixas (mais fácil de comparar com o previsto).")
+    p.add_argument("--escala-focos", default="YlGnBu",
+                   help="Colormap do painel de focos (padrão: YlGnBu, azul escuro = mais focos).")
     p.add_argument("--marcador-focos", default="circulo",
                    choices=("circulo", "quadrado"),
                    help="Forma dos marcadores de foco (padrão: circulo; "
@@ -273,7 +344,8 @@ def main():
     ci_texto = rf_figura.texto_ci(ci) if ci else ""
     tit_prev = titulo_de(args.previsto, at_prev, ci_texto)
 
-    n_paineis = 2 if args.diferenca else 1
+    painel_focos = bool(args.focos and args.focos_em_painel)
+    n_paineis = 1 + int(args.diferenca) + int(painel_focos)
     fig, eixos = plt.subplots(1, n_paineis, figsize=(7.4 * n_paineis, 7.6),
                               squeeze=False)
     ax = eixos[0][0]
@@ -337,11 +409,18 @@ def main():
                   title_fontsize=7, framealpha=0.85)
         ax.add_artist(leg_obs)
     if args.focos:
-        texto_focos = desenha_focos(ax, args, prev, lat, lon)
+        ax_f = eixos[0][-1] if painel_focos else None
+        texto_focos = desenha_focos(ax, args, prev, lat, lon, ax_f)
+        if ax_f is not None:
+            ax_f.set_title(texto_focos.replace(" — ", "\n", 1), fontsize=9)
+            ax_f.set_xlabel("Longitude", fontsize=9)
+            ax_f.tick_params(labelsize=7)
+            ax_f.grid(True, color="0.85", linewidth=0.4, linestyle=":")
+            ax_f.set_facecolor("white")
     linhas_tit = [f"Previsto (cores): {tit_prev}"]
     if args.observado:
         linhas_tit.append(f"Observado (linhas): {tit_obs}")
-    if args.focos:
+    if args.focos and not painel_focos:
         linhas_tit.append(texto_focos)
     ax.set_title("\n".join(linhas_tit), fontsize=9)
     ax.set_xlabel("Longitude", fontsize=9)
@@ -356,7 +435,7 @@ def main():
     if args.observado:
         rotulo_cb += ("  •  linhas: RF observado = " + ", ".join(
             f"{v:.2f}".replace(".", ",") for v in niveis))
-    if args.focos:
+    if args.focos and not painel_focos:
         rotulo_cb += "  •  pontos: focos detectados"
     cb.set_label(rotulo_cb, fontsize=8)
 
