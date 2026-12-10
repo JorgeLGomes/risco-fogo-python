@@ -185,6 +185,35 @@ def rotulo_do_arquivo(caminho, atributos):
     return nome.replace(".nc", "")
 
 
+_RE_CI = re.compile(r"^(\d{10})$")
+
+
+def condicao_inicial(caminho, atributos=None):
+    """Data/hora da condição inicial (rodada do modelo) que gerou o campo,
+    como datetime, ou None quando não se aplica (campos observados).
+
+    Procura, nesta ordem: o atributo global ``condicao_inicial`` (ou
+    ``modelo``) no formato AAAAMMDDHH e o nome da pasta do arquivo — o
+    rf_previsto.py grava em .../netcdf/AAAAMMDDHH/, a data da rodada."""
+    atributos = atributos or {}
+    candidatos = [str(atributos.get(k, "")).strip()
+                  for k in ("condicao_inicial", "modelo")]
+    candidatos.append(os.path.basename(
+        os.path.dirname(os.path.abspath(caminho))))
+    for texto in candidatos:
+        if _RE_CI.match(texto):
+            try:
+                return dt.datetime.strptime(texto, "%Y%m%d%H")
+            except ValueError:
+                continue
+    return None
+
+
+def texto_ci(ci):
+    """Texto da condição inicial para o título, ex.: 'CI: 01/06/2026 00 UTC'."""
+    return f"CI: {ci:%d/%m/%Y %H} UTC"
+
+
 # Agrupamento de cada arquivo, pelo sufixo do nome:
 #   periodo  ->  ...AAAAMMDD-AAAAMMDD.nc  (a rodada/período inteiro)
 #   mensal   ->  ...AAAAMM.nc             (um mês-calendário)
@@ -285,7 +314,19 @@ def main():
                              "os meses incompletos das pontas do horizonte, "
                              "ex.: --minimo-dias 20. Arquivos que não são "
                              "agregações (mapas diários) sempre entram.")
+    parser.add_argument("--ci", default=None, metavar="AAAAMMDDHH",
+                        help="Condição inicial a escrever no título, quando "
+                             "não puder ser lida do arquivo (atributo "
+                             "condicao_inicial ou pasta .../AAAAMMDDHH/).")
+    parser.add_argument("--sem-ci", action="store_true",
+                        help="Não escreve a condição inicial no título.")
     args = parser.parse_args()
+    ci_fixa = None
+    if args.ci:
+        try:
+            ci_fixa = dt.datetime.strptime(args.ci, "%Y%m%d%H")
+        except ValueError:
+            sys.exit(f"Erro: --ci deve ser AAAAMMDDHH (recebi '{args.ci}').")
 
     caminhos = []
     for padrao in args.arquivos:
@@ -380,7 +421,10 @@ def main():
                 rot = rot.replace("Dias ≥", "% dos dias ≥", 1)
         elif usa_fwi or args.var:
             rot = f"{variavel} — {rot}"
-        campos.append((caminho, dados, lat, lon, rot))
+        ci = None if args.sem_ci else (ci_fixa or condicao_inicial(
+            caminho, atributos))
+        linha_ci = f"\n{texto_ci(ci)}" if ci else ""
+        campos.append((caminho, dados, lat, lon, rot, linha_ci))
 
     if usa_freq:
         vmax = max(float(np.nanmax(c[1])) for c in campos
@@ -445,9 +489,9 @@ def main():
         fig, eixos = plt.subplots(linhas, colunas,
                                   figsize=(4.2 * colunas, 4.0 * linhas),
                                   squeeze=False)
-        for i, (_, dados, lat, lon, rotulo) in enumerate(campos):
+        for i, (_, dados, lat, lon, rotulo, linha_ci) in enumerate(campos):
             desenha(eixos[i // colunas][i % colunas], dados, lat, lon,
-                    rotulo, cmap, norm)
+                    rotulo + linha_ci, cmap, norm)
         for j in range(n, linhas * colunas):
             eixos[j // colunas][j % colunas].axis("off")
         if args.titulo:
@@ -461,9 +505,10 @@ def main():
         print(f"Figura: {saida}  ({n} campo(s))")
         return
 
-    for caminho, dados, lat, lon, rotulo in campos:
+    for caminho, dados, lat, lon, rotulo, linha_ci in campos:
         fig, ax = plt.subplots(figsize=(7.2, 7.0))
-        desenha(ax, dados, lat, lon, args.titulo or rotulo, cmap, norm)
+        desenha(ax, dados, lat, lon, (args.titulo or rotulo) + linha_ci,
+                cmap, norm)
         ax.set_xlabel("Longitude", fontsize=9)
         ax.set_ylabel("Latitude", fontsize=9)
         barra(fig, [ax])
