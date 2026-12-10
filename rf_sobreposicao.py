@@ -115,18 +115,22 @@ def desenha_focos(ax, args, prev, lat, lon):
                                      / np.log1p(nmax))
     tamanhos = diametro(n) ** 2
     ordem = np.argsort(n)          # maiores por cima
+    marcador = "s" if args.marcador_focos == "quadrado" else "o"
+    preench = args.cor_focos if args.focos_preenchidos else "none"
     ax.scatter(lon_f[ii][ordem], lat_f[jj][ordem], s=tamanhos[ordem],
-               c=args.cor_focos, alpha=0.75, linewidths=0.25,
-               edgecolors="white", zorder=4)
+               marker=marcador, facecolors=preench,
+               edgecolors=args.cor_focos, linewidths=args.largura_focos,
+               alpha=0.85, zorder=4)
     # legenda de tamanhos
     from matplotlib.lines import Line2D
     exemplos = sorted({max(1.0, float(args.min_focos)),
                        float(np.round(np.sqrt(nmax))), nmax})
     exemplos = [e for e in exemplos if args.min_focos <= e <= nmax] or [nmax]
-    alcas = [Line2D([0], [0], marker="o", linestyle="",
-                    markersize=diametro(e), markerfacecolor=args.cor_focos,
-                    markeredgecolor="white", markeredgewidth=0.25,
-                    alpha=0.75) for e in exemplos]
+    alcas = [Line2D([0], [0], marker=marcador, linestyle="",
+                    markersize=diametro(e), markerfacecolor=preench,
+                    markeredgecolor=args.cor_focos,
+                    markeredgewidth=args.largura_focos, alpha=0.85)
+             for e in exemplos]
     ax.add_artist(ax.legend(alcas, [f"{int(e)}" for e in exemplos],
                             title=unidade.capitalize() + " por célula",
                             loc="lower right", fontsize=7,
@@ -195,6 +199,15 @@ def main():
                    help="Diâmetro máximo dos pontos, em pontos tipográficos "
                         "(padrão: 5; a célula com mais focos usa esse "
                         "tamanho).")
+    p.add_argument("--marcador-focos", default="circulo",
+                   choices=("circulo", "quadrado"),
+                   help="Forma dos marcadores de foco (padrão: circulo; "
+                        "quadrado lembra a célula da grade).")
+    p.add_argument("--largura-focos", type=float, default=0.5,
+                   help="Espessura do contorno dos marcadores (padrão: 0,5).")
+    p.add_argument("--focos-preenchidos", action="store_true",
+                   help="Preenche os marcadores (padrão: vazados, só o "
+                        "contorno).")
     p.add_argument("--contornos", default="0.4,0.7,0.95",
                    help="Limiares das linhas do observado (padrão: "
                         "0.4,0.7,0.95 — limites das classes).")
