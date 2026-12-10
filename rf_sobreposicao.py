@@ -97,6 +97,17 @@ def main():
                    help="Contornos do observado sobre a média em blocos de "
                         "N graus (padrão: 0,25; 0 = campo bruto). Na grade "
                         "de 1 km, sem isso as linhas viram ruído.")
+    p.add_argument("--escala-linhas", default="cool",
+                   help="Colormap do matplotlib para as linhas do observado "
+                        "(padrão: cool, ciano->magenta, que contrasta com o "
+                        "verde-amarelo-vermelho do previsto; ex.: Blues, "
+                        "Purples, plasma).")
+    p.add_argument("--cores-linhas", default=None,
+                   help="Cores explícitas, uma por limiar, separadas por "
+                        "vírgula (ex.: 'cyan,blue,black' ou '#00bfff,"
+                        "#1f3fff,#4b0082'). Substitui --escala-linhas.")
+    p.add_argument("--largura-linhas", type=float, default=1.4,
+                   help="Espessura das linhas (padrão: 1,4).")
     p.add_argument("--diferenca", action="store_true",
                    help="Acrescenta o painel OBSERVADO − PREVISTO.")
     p.add_argument("--classes", action="store_true",
@@ -137,13 +148,38 @@ def main():
     extensao = [lon.min(), lon.max(), lat.min(), lat.max()]
     im = ax.imshow(prev, origin="lower", extent=extensao, cmap=cmap,
                    norm=norm, interpolation="nearest", aspect="auto")
-    estilos = ["dotted", "solid", "dashed", "dashdot"]
-    larguras = [0.8, 1.2, 1.0, 1.0]
     obs_l, lat_l, lon_l = media_em_blocos(obs_c, lat, lon, args.suavizar)
-    cs = ax.contour(lon_l, lat_l, obs_l, levels=niveis, colors="k",
-                    linestyles=[estilos[i % 4] for i in range(len(niveis))],
-                    linewidths=[larguras[i % 4] for i in range(len(niveis))])
-    ax.clabel(cs, fmt=lambda v: f"{v:.2f}".replace(".", ","), fontsize=7)
+    if args.cores_linhas:
+        cores = [c.strip() for c in args.cores_linhas.split(",") if c.strip()]
+        if len(cores) < len(niveis):
+            sys.exit(f"Erro: --cores-linhas tem {len(cores)} cor(es) para "
+                     f"{len(niveis)} limiar(es).")
+    else:
+        # Escala própria das linhas, fora das cores do previsto (verde-
+        # amarelo-vermelho): azul claro -> azul -> roxo escuro.
+        from matplotlib import colormaps
+        escala_l = colormaps[args.escala_linhas]
+        pos = np.linspace(0.35, 1.0, len(niveis)) if len(niveis) > 1 \
+            else [0.8]
+        cores = [escala_l(x) for x in pos]
+    from matplotlib import patheffects
+    halo = [patheffects.Stroke(linewidth=args.largura_linhas + 1.6,
+                               foreground="white"), patheffects.Normal()]
+    cs = ax.contour(lon_l, lat_l, obs_l, levels=niveis,
+                    colors=cores[:len(niveis)],
+                    linewidths=args.largura_linhas)
+    cs.set_path_effects(halo)
+    rotulos = ax.clabel(cs, fmt=lambda v: f"{v:.2f}".replace(".", ","),
+                        fontsize=7)
+    for r in rotulos:
+        r.set_path_effects([patheffects.withStroke(linewidth=2,
+                                                   foreground="white")])
+    from matplotlib.lines import Line2D
+    ax.legend([Line2D([0], [0], color=c, lw=args.largura_linhas + 0.5,
+                      path_effects=halo) for c in cores[:len(niveis)]],
+              [f"Obs. {v:.2f}".replace(".", ",") for v in niveis],
+              title="RF observado", loc="lower left", fontsize=7,
+              title_fontsize=7, framealpha=0.85)
     ax.set_title(f"Previsto (cores): {tit_prev}\n"
                  f"Observado (linhas): {tit_obs}", fontsize=9)
     ax.set_xlabel("Longitude", fontsize=9)
