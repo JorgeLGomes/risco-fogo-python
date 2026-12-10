@@ -107,7 +107,16 @@ def main():
                         "vírgula (ex.: 'cyan,blue,black' ou '#00bfff,"
                         "#1f3fff,#4b0082'). Substitui --escala-linhas.")
     p.add_argument("--largura-linhas", type=float, default=1.4,
-                   help="Espessura das linhas (padrão: 1,4).")
+                   help="Espessura das linhas (padrão: 1,4; ex.: 0.6 "
+                        "para linhas finas).")
+    p.add_argument("--estilo-linhas", default="continua",
+                   help="Tipo de linha: continua, tracejada, pontilhada ou "
+                        "traco-ponto. Um só vale para todos os limiares; "
+                        "uma lista separada por vírgula dá um estilo por "
+                        "limiar (ex.: pontilhada,continua,tracejada).")
+    p.add_argument("--sem-halo", action="store_true",
+                   help="Tira o contorno branco das linhas (fica melhor "
+                        "com linhas bem finas).")
     p.add_argument("--diferenca", action="store_true",
                    help="Acrescenta o painel OBSERVADO − PREVISTO.")
     p.add_argument("--classes", action="store_true",
@@ -162,13 +171,33 @@ def main():
         pos = np.linspace(0.35, 1.0, len(niveis)) if len(niveis) > 1 \
             else [0.8]
         cores = [escala_l(x) for x in pos]
+    nomes_estilo = {"continua": "solid", "contínua": "solid",
+                    "solid": "solid", "tracejada": "dashed",
+                    "dashed": "dashed", "pontilhada": "dotted",
+                    "dotted": "dotted", "traco-ponto": "dashdot",
+                    "traço-ponto": "dashdot", "dashdot": "dashdot"}
+    pedidos = [e.strip().lower() for e in args.estilo_linhas.split(",")
+               if e.strip()]
+    invalidos = [e for e in pedidos if e not in nomes_estilo]
+    if invalidos or not pedidos:
+        sys.exit(f"Erro: --estilo-linhas inválido: {invalidos or ['(vazio)']}"
+                 f". Use continua, tracejada, pontilhada ou traco-ponto.")
+    if len(pedidos) == 1:
+        pedidos = pedidos * len(niveis)
+    elif len(pedidos) < len(niveis):
+        sys.exit(f"Erro: --estilo-linhas tem {len(pedidos)} estilo(s) para "
+                 f"{len(niveis)} limiar(es).")
+    estilos = [nomes_estilo[e] for e in pedidos[:len(niveis)]]
+
     from matplotlib import patheffects
-    halo = [patheffects.Stroke(linewidth=args.largura_linhas + 1.6,
-                               foreground="white"), patheffects.Normal()]
+    halo = [] if args.sem_halo else [
+        patheffects.Stroke(linewidth=args.largura_linhas * 2 + 0.8,
+                           foreground="white"), patheffects.Normal()]
     cs = ax.contour(lon_l, lat_l, obs_l, levels=niveis,
                     colors=cores[:len(niveis)],
-                    linewidths=args.largura_linhas)
-    cs.set_path_effects(halo)
+                    linewidths=args.largura_linhas, linestyles=estilos)
+    if halo:
+        cs.set_path_effects(halo)
     rotulos = ax.clabel(cs, fmt=lambda v: f"{v:.2f}".replace(".", ","),
                         fontsize=7)
     for r in rotulos:
@@ -176,7 +205,8 @@ def main():
                                                    foreground="white")])
     from matplotlib.lines import Line2D
     ax.legend([Line2D([0], [0], color=c, lw=args.largura_linhas + 0.5,
-                      path_effects=halo) for c in cores[:len(niveis)]],
+                      linestyle=e, path_effects=halo)
+               for c, e in zip(cores[:len(niveis)], estilos)],
               [f"Obs. {v:.2f}".replace(".", ",") for v in niveis],
               title="RF observado", loc="lower left", fontsize=7,
               title_fontsize=7, framealpha=0.85)
