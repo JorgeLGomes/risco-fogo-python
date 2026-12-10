@@ -59,7 +59,7 @@ n=${#figuras[@]}
 
 # ------------------------------------------------------------ conferências
 [[ -n $saida ]] || { echo "Erro: informe a saída com -o." >&2; uso 1; }
-(( n >= 3 )) || { echo "Erro: informe 3 ou mais figuras (recebi $n)." >&2; exit 1; }
+(( n >= 2 )) || { echo "Erro: informe 2 ou mais figuras (recebi $n)." >&2; exit 1; }
 for f in "${figuras[@]}"; do
     [[ -f $f ]] || { echo "Erro: figura não encontrada: $f" >&2; exit 1; }
 done
