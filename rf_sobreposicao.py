@@ -131,7 +131,9 @@ def desenha_focos(ax, args, prev, lat, lon, ax_painel=None):
         from matplotlib.colors import LogNorm
         mostra = np.where(soma >= max(args.min_focos, 1), soma, np.nan)
         vmax = float(np.nanmax(mostra)) if np.isfinite(mostra).any() else 1
-        im = ax_painel.pcolormesh(bx, by, mostra, cmap=args.escala_focos,
+        cmap_f = (rf_figura.escala()[0] if args.escala_focos == "rf"
+                  else args.escala_focos)
+        im = ax_painel.pcolormesh(bx, by, mostra, cmap=cmap_f,
                                   norm=LogNorm(vmin=max(args.min_focos, 1),
                                                vmax=max(vmax, 2)),
                                   shading="flat")
@@ -268,8 +270,13 @@ def main():
                    help="Em vez de pontos sobre o previsto, desenha os focos "
                         "num painel ao lado, na mesma área e escala de "
                         "caixas (mais fácil de comparar com o previsto).")
-    p.add_argument("--escala-focos", default="YlGnBu",
-                   help="Colormap do painel de focos (padrão: YlGnBu, azul escuro = mais focos).")
+    p.add_argument("--escala-focos", default="rf",
+                   help="Paleta do painel de focos: rf (padrão, a mesma do "
+                        "previsto: verde = poucos focos, vermelho = muitos) "
+                        "ou um colormap do matplotlib (ex.: YlGnBu).")
+    p.add_argument("--observado-em-painel", action="store_true",
+                   help="Desenha também o RF observado num painel próprio, "
+                        "na mesma paleta e escala do previsto.")
     p.add_argument("--marcador-focos", default="circulo",
                    choices=("circulo", "quadrado"),
                    help="Forma dos marcadores de foco (padrão: circulo; "
@@ -290,7 +297,8 @@ def main():
                    help="Colormap do matplotlib para as linhas do observado "
                         "(padrão: cool, ciano->magenta, que contrasta com o "
                         "verde-amarelo-vermelho do previsto; ex.: Blues, "
-                        "Purples, plasma).")
+                        "Purples, plasma; rf = a paleta do previsto, cada "
+                        "linha na cor do seu valor de RF).")
     p.add_argument("--cores-linhas", default=None,
                    help="Cores explícitas, uma por limiar, separadas por "
                         "vírgula (ex.: 'cyan,blue,black' ou '#00bfff,"
@@ -319,6 +327,8 @@ def main():
     args = p.parse_args()
     if not args.observado and not args.focos:
         sys.exit("Erro: informe --observado, --focos ou os dois.")
+    if args.observado_em_painel and not args.observado:
+        sys.exit("Erro: --observado-em-painel precisa de --observado.")
     if args.diferenca and not args.observado:
         sys.exit("Erro: --diferenca precisa de --observado.")
 
@@ -345,7 +355,9 @@ def main():
     tit_prev = titulo_de(args.previsto, at_prev, ci_texto)
 
     painel_focos = bool(args.focos and args.focos_em_painel)
-    n_paineis = 1 + int(args.diferenca) + int(painel_focos)
+    painel_obs = bool(args.observado and args.observado_em_painel)
+    n_paineis = (1 + int(painel_obs) + int(args.diferenca)
+                 + int(painel_focos))
     fig, eixos = plt.subplots(1, n_paineis, figsize=(7.4 * n_paineis, 7.6),
                               squeeze=False)
     ax = eixos[0][0]
@@ -364,10 +376,15 @@ def main():
             # Escala própria das linhas, fora das cores do previsto (verde-
             # amarelo-vermelho): azul claro -> azul -> roxo escuro.
             from matplotlib import colormaps
-            escala_l = colormaps[args.escala_linhas]
-            pos = np.linspace(0.35, 1.0, len(niveis)) if len(niveis) > 1 \
-                else [0.8]
-            cores = [escala_l(x) for x in pos]
+            if args.escala_linhas == "rf":
+                # mesma cor que o previsto tem naquele valor de RF
+                cmap_rf, norm_rf = rf_figura.escala()
+                cores = [cmap_rf(norm_rf(v)) for v in niveis]
+            else:
+                escala_l = colormaps[args.escala_linhas]
+                pos = np.linspace(0.35, 1.0, len(niveis)) \
+                    if len(niveis) > 1 else [0.8]
+                cores = [escala_l(x) for x in pos]
         nomes_estilo = {"continua": "solid", "contínua": "solid",
                         "solid": "solid", "tracejada": "dashed",
                         "dashed": "dashed", "pontilhada": "dotted",
@@ -439,9 +456,24 @@ def main():
         rotulo_cb += "  •  pontos: focos detectados"
     cb.set_label(rotulo_cb, fontsize=8)
 
+    if painel_obs:
+        ax_o = eixos[0][1]
+        im_o = ax_o.imshow(obs_c, origin="lower", extent=extensao, cmap=cmap,
+                           norm=norm, interpolation="nearest", aspect="auto")
+        ax_o.set_title(f"RF observado: {tit_obs}", fontsize=9)
+        ax_o.set_xlabel("Longitude", fontsize=9)
+        ax_o.tick_params(labelsize=7)
+        ax_o.grid(True, color="0.85", linewidth=0.4, linestyle=":")
+        cb_o = fig.colorbar(im_o, ax=ax_o, orientation="horizontal",
+                            fraction=0.05, pad=0.08, aspect=40,
+                            ticks=rf_figura.QUANTIDADES)
+        cb_o.ax.set_xticklabels([f"{q:.2f}".replace(".", ",")
+                                 for q in rf_figura.QUANTIDADES], fontsize=7)
+        cb_o.set_label("Risco de Fogo observado", fontsize=8)
+
     if args.diferenca:
         dif = obs_c - np.where(comum, prev, np.nan)
-        ax2 = eixos[0][1]
+        ax2 = eixos[0][1 + int(painel_obs)]
         lim = 0.5
         im2 = ax2.imshow(dif, origin="lower", extent=extensao, cmap="RdBu_r",
                          vmin=-lim, vmax=lim, interpolation="nearest",
