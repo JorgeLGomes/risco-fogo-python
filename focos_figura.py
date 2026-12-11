@@ -15,8 +15,10 @@ lado a lado com o junta_figuras.sh.
 
 Exemplos:
 
-    # focos de SON (já acumulados) em caixas de 1°
-    python3 focos_figura.py focos_SON2026.nc
+    # focos de SON (já acumulados) em caixas de 1°, na mesma área e no
+    # mesmo padrão da figura do RF
+    python3 focos_figura.py focos_SON2026.nc \
+        --referencia <obs>/RF.OBS.MEDIA.20260901-20261130.nc
 
     # caixas de 0,5°, só o Brasil, outro nome de saída
     python3 focos_figura.py focos_SON2026.nc --agregar 0.5 \\
@@ -72,17 +74,26 @@ def agrega(dados, lat, lon, caixa, dominio):
     return soma, by, bx
 
 
-def contorno_continente(ax, dominio):
-    """Linha de costa a partir da máscara de terra (se o pacote
-    global-land-mask estiver instalado)."""
+COR_OCEANO = "#eaf1f7"          # a mesma do rf_figura.py
+
+
+def fundo_continente(ax, dominio, costa):
+    """Como no rf_figura.py: oceano em azul-claro e continente em branco
+    (onde não há foco). Precisa do pacote global-land-mask; sem ele, o
+    fundo fica todo azul-claro."""
     la_s, la_n, lo_w, lo_e = dominio
     lat = np.arange(la_s, la_n + 0.05, 0.1)
     lon = np.arange(lo_w, lo_e + 0.05, 0.1)
     terra = rf_figura.mascara_oceano(np.ones((lat.size, lon.size)), lat, lon)
-    if np.isfinite(terra).all():          # sem o pacote: nada a desenhar
+    if np.isfinite(terra).all():          # sem o pacote
         return
-    ax.contour(lon, lat, np.isfinite(terra).astype(float), levels=[0.5],
-               colors="0.35", linewidths=0.5)
+    from matplotlib.colors import ListedColormap
+    ax.imshow(np.where(np.isfinite(terra), 1.0, np.nan), origin="lower",
+              extent=[lo_w, lo_e, la_s, la_n], cmap=ListedColormap(["white"]),
+              interpolation="nearest", aspect="auto", zorder=0)
+    if costa:
+        ax.contour(lon, lat, np.isfinite(terra).astype(float), levels=[0.5],
+                   colors="0.45", linewidths=0.4, zorder=3)
 
 
 def main(argv=None):
@@ -107,12 +118,17 @@ def main(argv=None):
                    help="Cor dos pontos no modo pontos (padrão: black).")
     p.add_argument("--largura-pontos", type=float, default=0.5,
                    help="Contorno dos pontos no modo pontos (padrão: 0,5).")
+    p.add_argument("--referencia", default=None,
+                   help="NetCDF do RF (previsto ou observado) cuja área "
+                        "será usada, para a figura casar com a do "
+                        "rf_figura.py.")
     p.add_argument("--dominio", default=None,
                    help="latS,latN,lonW,lonE, com '=' (ex.: "
                         "--dominio=-34,6,-75,-33; padrão: a área do "
                         "arquivo).")
-    p.add_argument("--sem-costa", action="store_true",
-                   help="Não desenha a linha de costa.")
+    p.add_argument("--costa", action="store_true",
+                   help="Desenha a linha de costa (o rf_figura.py não "
+                        "desenha).")
     p.add_argument("--titulo", default=None, help="Título (padrão: período, "
                    "satélite e total de focos).")
     p.add_argument("--saida", default=None,
@@ -129,9 +145,11 @@ def main(argv=None):
         except (ValueError, AssertionError):
             sys.exit(f"Erro: --dominio inválido: '{args.dominio}' "
                      "(use latS,latN,lonW,lonE).")
-    else:
-        dominio = (lat.min() - passo / 2, lat.max() + passo / 2,
-                   lon.min() - passo / 2, lon.max() + passo / 2)
+    elif args.referencia:
+        _, lat_r, lon_r, _ = rf_figura.le_campo(args.referencia)
+        dominio = (lat_r.min(), lat_r.max(), lon_r.min(), lon_r.max())
+    else:                    # como o rf_figura.py: centros das bordas
+        dominio = (lat.min(), lat.max(), lon.min(), lon.max())
     agregado = args.agregar > passo * 1.01
     caixa = args.agregar if agregado else passo
     soma, by, bx = agrega(dados, lat, lon, caixa, dominio)
@@ -143,14 +161,16 @@ def main(argv=None):
     periodo = at.get("periodo", os.path.basename(args.focos))
     periodo = re.sub(r"(\d{4})-(\d{2})-(\d{2})", r"\3/\2/\1", periodo)
     sat = at.get("satelite", "")
+    detalhe = [sat] if sat else []
+    if total is not None:
+        detalhe.append(f"{total:,} focos".replace(",", "."))
     titulo = args.titulo or (
-        f"Focos detectados — {periodo}\n"
-        + (f"{sat} — " if sat else "")
-        + (f"{total:,} focos".replace(",", ".") if total is not None
-           else "dias com foco"))
+        f"Focos detectados {periodo}"
+        + (f" ({', '.join(detalhe)})" if detalhe else ""))
 
     fig, ax = plt.subplots(figsize=(7.2, 7.0))
-    ax.set_facecolor("white")
+    ax.set_facecolor(COR_OCEANO)
+    fundo_continente(ax, dominio, args.costa)
     vmin = max(args.min_focos, 1.0)
     vmax = max(float(soma.max()), vmin * 2)
     cmap = rf_figura.escala()[0] if args.escala == "rf" else args.escala
@@ -158,17 +178,18 @@ def main(argv=None):
         from matplotlib.colors import LogNorm
         mostra = np.where(soma >= vmin, soma, np.nan)
         im = ax.pcolormesh(bx, by, mostra, cmap=cmap, shading="flat",
-                           norm=LogNorm(vmin=vmin, vmax=vmax))
+                           norm=LogNorm(vmin=vmin, vmax=vmax), zorder=1)
         cb = fig.colorbar(im, ax=ax, orientation="horizontal",
-                          fraction=0.05, pad=0.1, aspect=40)
+                          fraction=0.05, pad=0.10, aspect=40)
         marcas = [m * 10 ** k for k in range(7) for m in (1, 2, 5)
                   if vmin <= m * 10 ** k <= vmax]
         cb.set_ticks(marcas)
         cb.set_ticklabels([f"{m:,}".replace(",", ".") for m in marcas])
         cb.minorticks_off()
         cb.set_label(f"{unidade.capitalize()} por {rot_caixa} (escala log)",
-                     fontsize=9)
+                     fontsize=9, labelpad=26)   # = rf_figura (mesma altura)
         cb.ax.tick_params(labelsize=7)
+        cb.outline.set_linewidth(0.5)
     else:
         cj, ci = np.nonzero(soma >= vmin)
         n = soma[cj, ci]
@@ -194,14 +215,12 @@ def main(argv=None):
                   title=f"{unidade.capitalize()} por {rot_caixa}",
                   loc="lower right", fontsize=7, title_fontsize=7,
                   framealpha=0.85, labelspacing=1.0, borderpad=0.8)
-    if not args.sem_costa:
-        contorno_continente(ax, dominio)
     ax.set_xlim(dominio[2], dominio[3])
     ax.set_ylim(dominio[0], dominio[1])
-    ax.set_title(titulo, fontsize=10)
+    ax.set_title(titulo, fontsize=10, pad=4)
     ax.set_xlabel("Longitude", fontsize=9)
     ax.set_ylabel("Latitude", fontsize=9)
-    ax.tick_params(labelsize=8)
+    ax.tick_params(labelsize=7)
     ax.grid(True, color="0.85", linewidth=0.4, linestyle=":")
 
     saida = args.saida or os.path.splitext(args.focos)[0] + ".png"
