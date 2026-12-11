@@ -137,11 +137,6 @@ def desenha_focos(ax, args, prev, lat, lon, ax_painel=None):
                                   norm=LogNorm(vmin=max(args.min_focos, 1),
                                                vmax=max(vmax, 2)),
                                   shading="flat")
-        if not args.sem_mascara:
-            # contorno do continente, para referência
-            terra = np.isfinite(prev).astype(float)
-            ax_painel.contour(lon, lat, terra, levels=[0.5], colors="0.4",
-                              linewidths=0.4)
         cb = ax_painel.figure.colorbar(im, ax=ax_painel,
                                        orientation="horizontal",
                                        fraction=0.05, pad=0.08, aspect=40)
@@ -320,6 +315,8 @@ def main():
                    help="Previsto em faixas discretas em vez da rampa.")
     p.add_argument("--sem-mascara", action="store_true",
                    help="Não aplica a máscara de oceano.")
+    p.add_argument("--sem-costa", action="store_true",
+                   help="Não desenha a linha continente/oceano.")
     p.add_argument("--titulo", default=None, help="Título geral.")
     p.add_argument("--saida", default="rf_previsto_x_observado.png",
                    help="PNG de saída.")
@@ -492,6 +489,12 @@ def main():
 
     if args.titulo:
         fig.suptitle(args.titulo, fontsize=12)
+
+    if not args.sem_costa:
+        for ax_m in eixos[0]:
+            ax_m.set_xlim(lon.min(), lon.max())
+            ax_m.set_ylim(lat.min(), lat.max())
+            rf_figura.linha_costa(ax_m)
 
     # Estatísticas simples nos pontos comuns
     if not args.observado:

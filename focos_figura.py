@@ -77,7 +77,7 @@ def agrega(dados, lat, lon, caixa, dominio):
 COR_OCEANO = "#eaf1f7"          # a mesma do rf_figura.py
 
 
-def fundo_continente(ax, dominio, costa):
+def fundo_continente(ax, dominio):
     """Como no rf_figura.py: oceano em azul-claro e continente em branco
     (onde não há foco). Precisa do pacote global-land-mask; sem ele, o
     fundo fica todo azul-claro."""
@@ -91,9 +91,6 @@ def fundo_continente(ax, dominio, costa):
     ax.imshow(np.where(np.isfinite(terra), 1.0, np.nan), origin="lower",
               extent=[lo_w, lo_e, la_s, la_n], cmap=ListedColormap(["white"]),
               interpolation="nearest", aspect="auto", zorder=0)
-    if costa:
-        ax.contour(lon, lat, np.isfinite(terra).astype(float), levels=[0.5],
-                   colors="0.45", linewidths=0.4, zorder=3)
 
 
 def main(argv=None):
@@ -126,9 +123,8 @@ def main(argv=None):
                    help="latS,latN,lonW,lonE, com '=' (ex.: "
                         "--dominio=-34,6,-75,-33; padrão: a área do "
                         "arquivo).")
-    p.add_argument("--costa", action="store_true",
-                   help="Desenha a linha de costa (o rf_figura.py não "
-                        "desenha).")
+    p.add_argument("--sem-costa", action="store_true",
+                   help="Não desenha a linha continente/oceano.")
     p.add_argument("--titulo", default=None, help="Título (padrão: período, "
                    "satélite e total de focos).")
     p.add_argument("--saida", default=None,
@@ -170,7 +166,7 @@ def main(argv=None):
 
     fig, ax = plt.subplots(figsize=(7.2, 7.0))
     ax.set_facecolor(COR_OCEANO)
-    fundo_continente(ax, dominio, args.costa)
+    fundo_continente(ax, dominio)
     vmin = max(args.min_focos, 1.0)
     vmax = max(float(soma.max()), vmin * 2)
     cmap = rf_figura.escala()[0] if args.escala == "rf" else args.escala
@@ -217,6 +213,8 @@ def main(argv=None):
                   framealpha=0.85, labelspacing=1.0, borderpad=0.8)
     ax.set_xlim(dominio[2], dominio[3])
     ax.set_ylim(dominio[0], dominio[1])
+    if not args.sem_costa:
+        rf_figura.linha_costa(ax)
     ax.set_title(titulo, fontsize=10, pad=4)
     ax.set_xlabel("Longitude", fontsize=9)
     ax.set_ylabel("Latitude", fontsize=9)

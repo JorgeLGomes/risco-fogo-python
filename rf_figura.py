@@ -38,6 +38,7 @@ Uso
 
 Opções principais: --saida (arquivo ou pasta), --painel, --colunas,
 --titulo, --dpi, --sem-mascara (não aplica a máscara de oceano),
+--sem-costa (não desenha a linha continente/oceano),
 --sem-periodo / --so-periodo (escopo: mensais/diários x período inteiro).
 
 Requer matplotlib. A máscara de oceano usa o pacote global-land-mask
@@ -258,7 +259,44 @@ def mascara_oceano(dados, lat, lon):
     return np.where(terra, dados, np.nan)
 
 
-def desenha(ax, dados, lat, lon, titulo, cmap, norm):
+_AVISOU_COSTA = False
+
+
+def linha_costa(ax, cor="0.25", largura=0.5):
+    """Desenha a linha continente/oceano dentro dos limites atuais do eixo
+    (chame depois de set_xlim/set_ylim). Usa o pacote global-land-mask
+    (máscara de ~1 km), sem precisar de internet nem de shapefile.
+    Devolve False (e avisa uma vez) se o pacote não estiver instalado."""
+    global _AVISOU_COSTA
+    try:
+        from global_land_mask import globe
+    except ImportError:
+        if not _AVISOU_COSTA:
+            print("AVISO: sem o pacote global-land-mask a linha de costa "
+                  "não é desenhada (pip install global-land-mask).",
+                  file=sys.stderr)
+            _AVISOU_COSTA = True
+        return False
+    x0, x1 = sorted(ax.get_xlim())
+    y0, y1 = sorted(ax.get_ylim())
+    y0, y1 = max(y0, -89.99), min(y1, 89.99)
+    passo = 0.05 if (x1 - x0) * (y1 - y0) <= 100 * 100 else 0.1
+    lon = np.arange(x0, x1 + passo / 2, passo)
+    lat = np.arange(y0, y1 + passo / 2, passo)
+    glon, glat = np.meshgrid(lon, lat)
+    glon = (glon + 180.0) % 360.0 - 180.0
+    terra = globe.is_land(glat, glon).astype(np.float32)
+    if terra.min() == terra.max():        # só terra ou só oceano
+        return True
+    ax.contour(lon, lat, terra, levels=[0.5], colors=cor,
+               linewidths=largura, zorder=5)
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    return True
+
+
+def desenha(ax, dados, lat, lon, titulo, cmap, norm, costa=True,
+            largura_costa=0.5):
     extensao = [lon.min(), lon.max(), lat.min(), lat.max()]
     ax.imshow(dados, origin="lower", extent=extensao, cmap=cmap, norm=norm,
               interpolation="nearest", aspect="auto")
@@ -268,6 +306,8 @@ def desenha(ax, dados, lat, lon, titulo, cmap, norm):
     ax.tick_params(labelsize=7)
     ax.grid(True, color="0.85", linewidth=0.4, linestyle=":")
     ax.set_facecolor("#eaf1f7")          # oceano/ausente
+    if costa:
+        linha_costa(ax, largura=largura_costa)
 
 
 def main():
@@ -298,6 +338,8 @@ def main():
                              "em vez da rampa interpolada do SLD oficial.")
     parser.add_argument("--sem-mascara", action="store_true",
                         help="Não aplica a máscara de oceano.")
+    parser.add_argument("--sem-costa", action="store_true",
+                        help="Não desenha a linha continente/oceano.")
     escopo = parser.add_mutually_exclusive_group()
     escopo.add_argument("--sem-periodo", action="store_true",
                         help="Ignora os arquivos que agregam o PERÍODO "
@@ -491,7 +533,8 @@ def main():
                                   squeeze=False)
         for i, (_, dados, lat, lon, rotulo, linha_ci) in enumerate(campos):
             desenha(eixos[i // colunas][i % colunas], dados, lat, lon,
-                    rotulo + linha_ci, cmap, norm)
+                    rotulo + linha_ci, cmap, norm,
+                    costa=not args.sem_costa, largura_costa=0.35)
         for j in range(n, linhas * colunas):
             eixos[j // colunas][j % colunas].axis("off")
         if args.titulo:
@@ -508,7 +551,7 @@ def main():
     for caminho, dados, lat, lon, rotulo, linha_ci in campos:
         fig, ax = plt.subplots(figsize=(7.2, 7.0))
         desenha(ax, dados, lat, lon, (args.titulo or rotulo) + linha_ci,
-                cmap, norm)
+                cmap, norm, costa=not args.sem_costa)
         ax.set_xlabel("Longitude", fontsize=9)
         ax.set_ylabel("Latitude", fontsize=9)
         barra(fig, [ax])
